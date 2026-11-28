@@ -118,7 +118,7 @@ export interface FakeServerOptions {
   /** The registry's lease and close grace, shorter in a failover test. */
   leaseMs?: number;
   closeGraceMs?: number;
-  /** The largest WebSocket message taken, as the real server's 4 MiB; Bun's default otherwise. */
+  /** The largest WebSocket message taken, and named in the auth answer, as the real server's 8 MiB; Bun's default otherwise. */
   maxPayloadLength?: number;
 }
 
@@ -867,7 +867,8 @@ export class FakeServer {
       ws.data.token = token;
       ws.data.subject = t.subject;
       ws.data.node = typeof p["node"] === "string" ? p["node"] : undefined;
-      return { subject: t.subject, expiresAt: this.now() + 365 * 86400_000 };
+      // as the real server since 0.12.3: the largest message it takes, when the test sets one
+      return { subject: t.subject, expiresAt: this.now() + 365 * 86400_000, ...(this.opts.maxPayloadLength !== undefined ? { maxMessage: this.opts.maxPayloadLength } : {}) };
     }
     if (!ws.data.token) throw fail("denied", "auth first");
     switch (method) {

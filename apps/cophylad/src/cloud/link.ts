@@ -58,6 +58,9 @@ export type LinkState = "off" | "connecting" | "up" | "refused";
 
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** What a server that does not name its largest message takes (those before 0.12.3): 4 MiB. */
+export const SERVER_MESSAGE_DEFAULT = 4 * 1024 * 1024;
+
 /** True for `https:` anywhere and `http:` on loopback. */
 export function serverUrlAllowed(url: string, allowInsecure: boolean): boolean {
   let u: URL;
@@ -76,6 +79,7 @@ export class ServerLink {
   private log: Logger;
   private active?: Active;
   private stateValue: LinkState = "off";
+  private maxMessageValue = SERVER_MESSAGE_DEFAULT;
   private closed = false;
   private loop?: Promise<void>;
   private wake?: () => void;
@@ -247,7 +251,8 @@ export class ServerLink {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
-            const a = r as { subject?: unknown; expiresAt?: unknown };
+            const a = r as { subject?: unknown; expiresAt?: unknown; maxMessage?: unknown };
+            this.maxMessageValue = typeof a?.maxMessage === "number" && a.maxMessage > 0 ? a.maxMessage : SERVER_MESSAGE_DEFAULT;
             resolve({ subject: typeof a?.subject === "string" ? a.subject : "", expiresAt: typeof a?.expiresAt === "number" ? a.expiresAt : 0 });
           })
           .catch((e: unknown) => {
@@ -297,6 +302,14 @@ export class ServerLink {
     const a = this.active;
     if (!a || this.stateValue !== "up") return 0;
     return a.ws.bufferedAmount ?? 0;
+  }
+
+  /**
+   * The largest message the server takes, as its `auth` answer said: one bigger closes the whole
+   * link, and every tunnel on it, so what is sent through it is measured against this first.
+   */
+  get maxMessage(): number {
+    return this.maxMessageValue;
   }
 
   /** A notification to the server: the relay's frames, a live transcription's audio. False when the link is down. */

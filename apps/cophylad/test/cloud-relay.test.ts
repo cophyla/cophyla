@@ -193,6 +193,25 @@ describe("cloud relay", () => {
     expect(d.cloud.tunnelPeers).toEqual([]);
   });
 
+  test("an answer too big for the server is not sent: the link and every tunnel on it hold, and the next answer comes", async () => {
+    // One message over the server's limit closed the primary's whole link (1006), and every
+    // machine's tunnel with it, at each load of the view by a desktop on a relayed secondary.
+    const s = await start({ fake: new FakeServer({ maxPayloadLength: 1024 * 1024 }) });
+    const { d, fake } = s;
+    const claimed = await pair(s);
+    const phone = new TunnelClient(claimed.relay!);
+    await phone.connect();
+    await phone.call("hello", { token: claimed.token, kind: "controller", name: "Pixel 8", audio: { in: false, out: false } });
+    // the view is some 3 MiB: past this server's 1 MiB, it is held back and the phone hears nothing of it
+    const view = phone.call("view.get", { id: "default" });
+    expect(await Promise.race([view.then(() => "answered"), sleep(1500).then(() => "held")])).toBe("held");
+    expect(fake.closes.filter((c) => c.kind === "link")).toEqual([]);
+    expect(fake.tunnelCount).toBe(1);
+    // the tunnel's records stay in step: the next request is answered through it
+    expect((await phone.call("session.list", {})).result).toEqual({ sessions: [] });
+    expect(d.cloud.tunnelPeers).toEqual([{ peer: claimed.client.id, kind: "controller" }]);
+  });
+
   test("a phone with the wrong secret gets its tunnel closed on the first record", async () => {
     const s = await start();
     const claimed = await pair(s);

@@ -21,14 +21,29 @@ import { RpcError } from "@cophyla/protocol";
 import type { RelayCurve } from "@cophyla/protocol";
 import { derive, ephemeral, pairingPsk, pskFromHex, SEALED_BAD_RECORD, SealedSocket } from "@cophyla/relay";
 import type { Psk, SealedKind } from "@cophyla/relay";
+import { SERVER_MESSAGE_DEFAULT } from "./link.ts";
 import type { Logger } from "../log.ts";
 import type { NodeSocket, NodeSocketHandler } from "../api/server.ts";
+
+/** Room for the server's envelope around a record: `relay {peer, frame}` and its JSON-RPC. */
+const RELAY_ENVELOPE = 256;
+
+/**
+ * How big a frame is once sealed and sent through the server: its UTF-8 bytes and the seal's
+ * 16-byte tag in base64, and the envelope. A short one is counted at its most, 3 bytes a unit.
+ */
+export function relayedSize(text: string): number {
+  const bytes = text.length < 64 * 1024 ? text.length * 3 : Buffer.byteLength(text);
+  return Math.ceil((bytes + 16) / 3) * 4 + RELAY_ENVELOPE;
+}
 
 /** The close code a tunnel's inner socket gets when the tunnel ends under it. */
 export const TUNNEL_CLOSED = 4409;
 
 export interface TunnelLink {
   notify(method: string, params: unknown): boolean;
+  /** The largest message the server takes, in bytes, as its `auth` answer said. */
+  maxMessage?(): number;
   request(method: string, params: unknown, opts?: { timeoutMs?: number }): Promise<unknown>;
 }
 
@@ -167,7 +182,17 @@ export class Tunnels {
     );
     this.open.set(peer, entry);
     entry.handler = accept({
-      send: (text, o) => void entry.sealed.send(text, o),
+      send: (text, o) => {
+        // Measured before it is sealed, so the tunnel's records stay in step: one bigger than the
+        // server takes would close the whole link, and every machine's tunnel with it.
+        const bytes = relayedSize(text);
+        const max = this.deps.link.maxMessage?.() ?? SERVER_MESSAGE_DEFAULT;
+        if (bytes > max) {
+          this.deps.log.warn("a message too big for the server was not sent", { peer, kind, bytes, max, head: text.slice(0, 80) });
+          return;
+        }
+        void entry.sealed.send(text, o);
+      },
       close: (code, reason) => entry.sealed.close(code, reason),
       remote: `relay:${peer}`,
     });

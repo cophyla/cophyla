@@ -166,7 +166,11 @@ export class Cloud {
     this.hosted = { allowed: (kind) => this.hostedAllowed(kind), link: this.link, usage: this.usage, log: deps.log.child("hosted") };
     this.tunnels = new Tunnels({
       log: deps.log.child("tunnels"),
-      link: { notify: (m, p) => this.link.notify(m, p), request: (m, p, o) => this.link.request(m, p, o) },
+      link: {
+        notify: (m, p) => this.link.notify(m, p),
+        request: (m, p, o) => this.link.request(m, p, o),
+        maxMessage: () => this.link.maxMessage,
+      },
       controllerKey: (peer) => {
         const grant = deps.grantOf?.(peer);
         return grant?.kind === "controller" ? grant.key : undefined;

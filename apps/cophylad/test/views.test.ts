@@ -337,15 +337,20 @@ describe("views: the real built-in directory", () => {
     }
   });
 
-  test("the default view fits one message through the relay: its view.get answer, sealed and in base64, under the server's 4 MiB", () => {
-    // A phone on the relay takes the view in one frame; the server closes a link sent a bigger one,
-    // and with it every tunnel on it. Room is left for the envelope and the seal: the seal adds a
-    // 16-byte tag before the base64 (packages/relay/src/tunnel.ts) and the server's envelope a few
-    // hundred bytes, so 16 KiB is many times what they take. Past it, the view must shrink (pdf.js,
+  test("the default view fits one message through the relay on either path: a phone's tunnel, and a secondary's desktop inside its node link's tunnel", () => {
+    // The server takes one WebSocket message of 8 MiB at most (Server 0.12.2; it was 4) and closes
+    // a link sent a bigger one, with every tunnel on it. A phone takes the view in one record:
+    // sealed (a 16-byte tag) and in base64. A desktop on a secondary linked through the relay
+    // takes it inside the node link's `relay` notice, as a JSON string (every quote and backslash
+    // escaped), sealed and in base64 again: at 4.1 MiB it closed the primary's link at each load
+    // when the cap was 4. Room is left for the envelopes. Past it, the view must shrink (pdf.js,
     // 1.6 MB of it, could load only when a PDF opens) or the relay carry it in pieces.
     const answer = JSON.stringify({ jsonrpc: "2.0", id: 1, result: views.get("default") });
-    const relayed = Math.ceil(Buffer.byteLength(answer) / 3) * 4;
-    expect(relayed).toBeLessThan(4 * 1024 * 1024 - 16 * 1024);
+    const sealed = (text: string) => Math.ceil((Buffer.byteLength(text) + 16) / 3) * 4;
+    const phone = sealed(answer);
+    const secondary = sealed(JSON.stringify({ jsonrpc: "2.0", method: "relay", params: { peer: "n_0123456789abcdef", frame: answer } }));
+    expect(secondary).toBeGreaterThan(phone);
+    expect(secondary).toBeLessThan(8 * 1024 * 1024 - 64 * 1024);
   });
 
   test("every src and href in the default view's entry names a served file, and every .ts transpiles", () => {

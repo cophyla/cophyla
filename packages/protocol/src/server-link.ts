@@ -94,7 +94,8 @@ export type TeamNote = z.infer<typeof TeamNote>;
 export const serverLinkRequests = {
   auth: {
     params: z.object({ token: z.string(), node: NodeId }),
-    result: z.object({ subject: z.string(), expiresAt: Timestamp }),
+    /** `maxMessage`: the largest WebSocket message the server takes, in bytes; one bigger closes the link (servers before 0.12.3 say nothing, and take 4 MiB). */
+    result: z.object({ subject: z.string(), expiresAt: Timestamp, maxMessage: z.number().int().positive().optional() }),
   },
   /** A fresh entitlement token; `usage` is the account's meter for the period, when the plan has one. */
   "entitlement.refresh": { params: Empty, result: z.object({ token: z.string(), usage: Usage.optional() }) },
