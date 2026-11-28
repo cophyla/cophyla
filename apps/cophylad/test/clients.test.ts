@@ -153,6 +153,12 @@ describe("client registry: the desktop app", () => {
     expect(registry.desktopAttached()).toBe(true);
     registry.remove("cli_shell");
     expect(registry.desktopAttached()).toBe(false);
+    // on a secondary the shell's socket is relayed to the primary: still the desktop app here, so
+    // an update leaves the relaunch to it rather than start a launcher beside it (two shells)
+    registry.add({ id: "cli_far", kind: "ui", name: "desktop", scopes: [], via: "direct", audio: { in: false, out: false }, connectedAt: 1 }, { send: () => {}, close: () => {} }, "relayed");
+    expect(registry.desktopAttached()).toBe(false);
+    registry.add({ id: "cli_up", kind: "ui", name: "desktop", scopes: [], via: "direct", audio: { in: false, out: false }, connectedAt: 1 }, { send: () => {}, close: () => {} }, "relayed", undefined, { loopback: true });
+    expect(registry.desktopAttached()).toBe(true);
   });
 });
 

@@ -71,6 +71,22 @@ describe("relayed clients", () => {
     primary = undefined;
   }, 30_000);
 
+  test("the desktop app on a secondary, relayed to the primary, is attached there: an update leaves its relaunch to the shell", async () => {
+    // Missed, a secondary stopping for an update started a launcher beside its shell's: each
+    // update of a Mac on the relay left one more shell.
+    primary = await startPrimary({ heartbeatMs: 1000 });
+    secondary = await startSecondary(primary, { heartbeatMs: 1000 });
+    await linked(secondary);
+    const c = await TestClient.connect(secondary.api.url);
+    clients.push(c);
+    expect(secondary.clients.desktopAttached()).toBe(false);
+    const hello = (await c.hello(secondary.token, { name: "desktop" })) as { result: { client: Client } };
+    expect(hello.result.client.via).toBe("relay");
+    await waitFor(() => secondary!.clients.desktopAttached());
+    c.close();
+    await waitFor(() => !secondary!.clients.desktopAttached());
+  });
+
   test("a relayed client hears its hello's answer first, then the primary's welcome", async () => {
     // The desktop shell drops whatever comes before its hello's answer: the primary's welcome,
     // which comes down the link ahead of the answer, must reach the client after it.

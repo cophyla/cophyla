@@ -72,6 +72,8 @@ export interface Registered {
   owner?: object;
   /** Held for its return: out of sight, or its socket gone. */
   hold?: Hold;
+  /** One relayed to the primary that came in on this machine's loopback api: the desktop app here, on a secondary. */
+  loopback?: true;
 }
 
 /** How long a client is held for its return, from when it went out of sight or its socket closed. */
@@ -188,10 +190,10 @@ export class ClientRegistry {
   /** Each recent thread's row as last told. */
   private toldThreads = new Map<string, string>();
 
-  add(client: Client, socket: ClientSocket, listener: ListenerKind, owner?: object): void {
+  add(client: Client, socket: ClientSocket, listener: ListenerKind, owner?: object, opts: { loopback?: boolean } = {}): void {
     const was = this.entries.get(client.id);
     if (was?.hold?.timer) clearTimeout(was.hold.timer);
-    this.entries.set(client.id, { client, socket, listener, watching: new Set(), ...(owner ? { owner } : {}) });
+    this.entries.set(client.id, { client, socket, listener, watching: new Set(), ...(owner ? { owner } : {}), ...(opts.loopback ? { loopback: true as const } : {}) });
   }
 
   /** Clients may be held for their return from now on; without this, every close ends one. */
@@ -400,9 +402,14 @@ export class ClientRegistry {
     return [...this.entries.values()].filter((e) => !e.hold).map((e) => e.client);
   }
 
-  /** A desktop app on this machine is attached: the shell's `ui` client on the loopback listener. */
+  /**
+   * A desktop app on this machine is attached: the shell's `ui` client on the loopback listener,
+   * here or, on a secondary, relayed to the primary. One relayed was missed, and a secondary
+   * stopping for an update started a launcher beside the one its desktop app starts: each update
+   * of a Mac on the relay left one more shell, three after two updates.
+   */
   desktopAttached(): boolean {
-    for (const e of this.entries.values()) if (e.listener === "loopback" && e.client.kind === "ui" && e.client.name === DESKTOP_NAME) return true;
+    for (const e of this.entries.values()) if ((e.listener === "loopback" || e.loopback) && e.client.kind === "ui" && e.client.name === DESKTOP_NAME) return true;
     return false;
   }
 

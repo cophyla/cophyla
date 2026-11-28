@@ -883,7 +883,7 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
         ws.data.relayed = peer;
         uncount(ws);
         sockets.set(local.id, ws);
-        registry.add(local, port, "relayed");
+        registry.add(local, port, "relayed", undefined, { loopback: listener === "loopback" });
         send(ws, success(req.id, relayedResult));
         holding = false;
         for (const [data, o] of held.splice(0)) direct.send(data, o);
