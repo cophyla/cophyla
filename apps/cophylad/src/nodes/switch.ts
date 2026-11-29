@@ -36,7 +36,7 @@ export interface SwitchTimers {
 
 export interface SwitchableLinkDeps {
   /** The relay tunnel's send. */
-  relay: (text: string) => boolean;
+  relay: (text: string, opts?: { urgent?: boolean }) => boolean;
   /** Hands a frame to the link's `RpcPeer`. */
   deliver: (text: string) => void;
   /** Ends the whole link: the replay grew past its cap. */
@@ -120,12 +120,12 @@ export class SwitchableLink {
 
   // --- the RpcPeer's side -----------------------------------------------------------------------
 
-  /** A frame from the link's peer. */
-  send(text: string): boolean {
+  /** A frame from the link's peer; `urgent` is the relay's to heed (the channel's frames are numbered, in order). */
+  send(text: string, opts?: { urgent?: boolean }): boolean {
     if (this.closed) return false;
     switch (this.out) {
       case "relay":
-        return this.deps.relay(text);
+        return this.deps.relay(text, opts);
       case "held":
         this.held.push(text);
         return true;

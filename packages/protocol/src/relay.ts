@@ -29,11 +29,13 @@ export const relayPeerRequests = {
   /**
    * Opens the tunnel: the phone's ephemeral public key; the answer is the node's id and key.
    * A paired phone's goes to its pairing node; a pairing phone's to `node`, or the node the
-   * server picks, whose name comes back to show.
+   * server picks, whose name comes back to show. `pieces`: this end takes a long frame in
+   * pieces, each a record (the relay package's pieces.ts), and, in the answer, so does the
+   * node; unless both say so, each frame is one record.
    */
   "relay.open": {
-    params: z.object({ epk: z.string().describe("ephemeral public key, base64"), curve: RelayCurve.optional(), node: NodeId.optional() }),
-    result: z.object({ peer: NodeId, epk: z.string(), name: z.string().optional() }),
+    params: z.object({ epk: z.string().describe("ephemeral public key, base64"), curve: RelayCurve.optional(), node: NodeId.optional(), pieces: z.boolean().optional() }),
+    result: z.object({ peer: NodeId, epk: z.string(), name: z.string().optional(), pieces: z.boolean().optional() }),
   },
 } as const;
 

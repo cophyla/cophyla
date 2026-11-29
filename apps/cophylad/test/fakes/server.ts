@@ -120,6 +120,8 @@ export interface FakeServerOptions {
   closeGraceMs?: number;
   /** The largest WebSocket message taken, and named in the auth answer, as the real server's 8 MiB; Bun's default otherwise. */
   maxPayloadLength?: number;
+  /** A server from before it passed on whether each end takes long frames in pieces. */
+  noPieces?: boolean;
 }
 
 export class FakeServer {
@@ -405,13 +407,14 @@ export class FakeServer {
     });
   }
 
-  private async openTunnel(kind: Tunnel["kind"], a: ServerWebSocket<LinkData>, aId: string, b: ServerWebSocket<LinkData>, bId: string, epk: string, curve: unknown, extra: Record<string, unknown> = {}): Promise<{ peer: string; epk: string }> {
+  private async openTunnel(kind: Tunnel["kind"], a: ServerWebSocket<LinkData>, aId: string, b: ServerWebSocket<LinkData>, bId: string, epk: string, curve: unknown, asked: unknown, extra: Record<string, unknown> = {}): Promise<{ peer: string; epk: string; pieces?: true }> {
     const existing = this.tunnelFor(a, bId);
     if (existing) this.closeTunnel(existing, "replaced", a);
-    const answer = (await this.requestOf(b, "relay.open", { peer: aId, kind, epk, ...(curve !== undefined ? { curve } : {}), ...extra })) as { epk?: unknown };
+    const pieces = asked === true && !this.opts.noPieces;
+    const answer = (await this.requestOf(b, "relay.open", { peer: aId, kind, epk, ...(curve !== undefined ? { curve } : {}), ...(pieces ? { pieces } : {}), ...extra })) as { epk?: unknown; pieces?: unknown };
     if (typeof answer?.epk !== "string") throw new Error("the node answered without a key");
     this.tunnels.add({ a, aId, b, bId, kind, frames: 0 });
-    return { peer: bId, epk: answer.epk };
+    return { peer: bId, epk: answer.epk, ...(pieces && answer.pieces === true ? { pieces: true as const } : {}) };
   }
 
   private forward(from: ServerWebSocket<LinkData>, peer: string, frame: string): void {
@@ -704,7 +707,7 @@ export class FakeServer {
       const target = asked ? this.linkOf(asked) : [...this.sockets].find((s) => s.data.kind === "link" && s.data.token && s.data.node);
       if (!target) throw fail("unavailable", "none of the account's computers is linked to the server", { provider: "server" });
       try {
-        return await this.openTunnel("pair", ws, ws.data.peer, target, target.data.node!, String(p["epk"] ?? ""), p["curve"], { subject: pairing.subject, login: pairing.login });
+        return await this.openTunnel("pair", ws, ws.data.peer, target, target.data.node!, String(p["epk"] ?? ""), p["curve"], p["pieces"], { subject: pairing.subject, login: pairing.login });
       } catch (e) {
         if (e instanceof Error && "error" in e) throw e;
         throw fail("unavailable", e instanceof Error ? e.message : String(e), { provider: "server" });
@@ -716,7 +719,7 @@ export class FakeServer {
       const target = this.linkOf(ws.data.peerNode!);
       if (!target) throw fail("unavailable", "that Cophyla is not linked to the server", { provider: "server" });
       try {
-        return await this.openTunnel("connection", ws, ws.data.peer, target, ws.data.peerNode!, String(p["epk"] ?? ""), p["curve"]);
+        return await this.openTunnel("connection", ws, ws.data.peer, target, ws.data.peerNode!, String(p["epk"] ?? ""), p["curve"], p["pieces"]);
       } catch (e) {
         if (e instanceof Error && "error" in e) throw e;
         throw fail("unavailable", e instanceof Error ? e.message : String(e), { provider: "server" });
@@ -731,7 +734,7 @@ export class FakeServer {
       if (!target) throw fail("unavailable", "the primary is not linked to the server", { provider: "server" });
       if (!this.tunnelFor(ws, holder.primary) && this.relayedNodes >= PRO.limits.nodes) throw fail("quota_exceeded", "the plan allows 5 relayed nodes", { metric: "relayed_nodes" });
       try {
-        return await this.openTunnel("node", ws, ws.data.peer, target, holder.primary, String(p["epk"] ?? ""), p["curve"]);
+        return await this.openTunnel("node", ws, ws.data.peer, target, holder.primary, String(p["epk"] ?? ""), p["curve"], p["pieces"]);
       } catch (e) {
         if (e instanceof Error && "error" in e) throw e;
         throw fail("unavailable", e instanceof Error ? e.message : String(e), { provider: "server" });
@@ -742,7 +745,7 @@ export class FakeServer {
       const target = this.linkOf(ws.data.peerNode!);
       if (!target) throw fail("unavailable", "the pairing node is not linked to the server", { provider: "server" });
       try {
-        return await this.openTunnel("controller", ws, ws.data.peer, target, ws.data.peerNode!, String(p["epk"] ?? ""), p["curve"]);
+        return await this.openTunnel("controller", ws, ws.data.peer, target, ws.data.peerNode!, String(p["epk"] ?? ""), p["curve"], p["pieces"]);
       } catch (e) {
         if (e instanceof Error && "error" in e) throw e;
         throw fail("unavailable", e instanceof Error ? e.message : String(e), { provider: "server" });

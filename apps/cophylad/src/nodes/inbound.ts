@@ -40,6 +40,7 @@ import type { z } from "zod";
 import type { GrantRow } from "../grants/store.ts";
 import type { ClientRegistry } from "../api/clients.ts";
 import type { NodeSocket, NodeSocketHandler, RelayHost } from "../api/server.ts";
+import { URGENT } from "./outbound.ts";
 import type { Bus } from "../bus.ts";
 import type { EventStream, StreamEvent } from "../events/stream.ts";
 import type { Gate } from "../gate/index.ts";
@@ -362,7 +363,7 @@ export class Inbound {
         { onText: (t) => inner?.message(t), onClose: (code, reason) => inner?.close(code, reason) },
       );
       sealed = s;
-      inner = this.acceptSealed(cred, { send: (t) => void s.send(t), close: (code, reason) => s.close(code, reason), remote: sock.remote });
+      inner = this.acceptSealed(cred, { send: (t, o) => void s.send(t, o), close: (code, reason) => s.close(code, reason), remote: sock.remote });
       sock.send(answer);
     };
     return {
@@ -398,11 +399,12 @@ export class Inbound {
     let link: SwitchableLink | undefined;
     let linkDirect: LinkDirect | undefined;
     const rpc = new RpcPeer({
-      write: (text) => {
-        if (link) return link.send(text);
-        sock.send(text);
+      write: (text, o) => {
+        if (link) return link.send(text, o);
+        sock.send(text, o);
         return true;
       },
+      urgent: URGENT,
       log: this.log,
       label: `link ${sock.remote}`,
       onRequest: (method, params, id) =>
@@ -435,8 +437,8 @@ export class Inbound {
     });
     if (direct) {
       link = new SwitchableLink({
-        relay: (text) => {
-          sock.send(text);
+        relay: (text, o) => {
+          sock.send(text, o);
           return true;
         },
         deliver: (text) => rpc.onText(text),

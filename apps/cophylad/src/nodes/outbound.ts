@@ -89,7 +89,8 @@ export interface Linked {
 
 /** A socket a link runs over: what a WebSocket and a relay tunnel have in common. */
 export interface LinkSocket {
-  send(text: string): boolean;
+  /** `urgent`: it may overtake the frames before it that are not, where the socket can. */
+  send(text: string, opts?: { urgent?: boolean }): boolean;
   close(code?: number, reason?: string): void;
   onMessage(fn: (text: string) => void): void;
   onClose(fn: (code: number, reason: string) => void): void;
@@ -102,6 +103,9 @@ export interface LinkSocket {
 export type LinkTarget = { kind: "direct"; endpoint: string } | { kind: "relay"; open: () => Promise<LinkSocket> };
 
 export const RELAY_ENDPOINT = "relay";
+
+/** What keeps a node link: it goes between the pieces of a long frame, which would else pass for a link gone quiet. */
+export const URGENT: ReadonlySet<string> = new Set(["node.heartbeat"]);
 
 export function targetLabel(t: LinkTarget): string {
   return t.kind === "direct" ? t.endpoint : RELAY_ENDPOINT;
@@ -366,7 +370,8 @@ export class Outbound {
   private socketFor(raw: LinkSocket, label: string, switchable: boolean): Socket {
     let link: SwitchableLink | undefined;
     const rpc = new RpcPeer({
-      write: (text) => (link ? link.send(text) : raw.send(text)),
+      write: (text, o) => (link ? link.send(text, o) : raw.send(text, o)),
+      urgent: URGENT,
       log: this.log,
       label,
       onRequest: (method, params, id) => this.onRequest(rpc, method, params, id),
@@ -374,7 +379,7 @@ export class Outbound {
     });
     if (switchable) {
       link = new SwitchableLink({
-        relay: (text) => raw.send(text),
+        relay: (text, o) => raw.send(text, o),
         deliver: (text) => rpc.onText(text),
         close: (code, reason) => raw.close(code, reason),
         log: this.log.child("switch"),

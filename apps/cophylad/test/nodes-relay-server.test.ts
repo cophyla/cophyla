@@ -12,8 +12,7 @@ import { join } from "node:path";
 import type { AuditEntry, Node, Session, Workspace } from "@cophyla/protocol";
 import { paths } from "../src/config/load.ts";
 import { FakeServer } from "./fakes/server.ts";
-import { isMethod, tempHome, waitFor } from "./helpers.ts";
-import type { TestClient } from "./helpers.ts";
+import { isMethod, tempHome, TestClient, waitFor } from "./helpers.ts";
 import { client, linked, startPrimary, startSecondary, stopAll } from "./nodes-helpers.ts";
 import type { Primary, Started } from "./nodes-helpers.ts";
 
@@ -140,6 +139,37 @@ describe("a node link through the server relay", () => {
     await waitFor(() => secondary!.store.kv.get("test", "k2") !== undefined, 5000);
     expect(primary.d.nodes.linkedNodes()).toContain(secondary.identity.id);
   });
+
+  test("a desktop on a relayed secondary loads the view, several times the server's largest message, and every link holds", async () => {
+    // The view goes inside the node link's own frame. In one message it was past the server's
+    // limit: the server closed the primary's link, every machine's tunnel went with it, the
+    // desktop came back and asked again, every 15 to 20 seconds.
+    fake = new FakeServer({ maxPayloadLength: 1024 * 1024 });
+    const ph = signedInHome(fake);
+    primary = await startPrimary({ noLan: true, heartbeatMs: 1000, home: ph.home, toml: ph.toml, daemon: { cloud: { keys: [fake.publicKey] } } });
+    await waitFor(() => fake!.primaryOf()?.primary === primary!.d.identity.id, 5000);
+    secondary = await startSecondary(primary, { noEndpoint: true, relayOnly: true, heartbeatMs: 1000 });
+    await linked(secondary, 10_000);
+    expect(secondary.nodes.via()).toBe("relay");
+    // three windows at once, as a Mac had
+    const windows = await Promise.all(
+      [1, 2, 3].map(async () => {
+        const c = await TestClient.connect(secondary!.api.url);
+        clients.push(c);
+        const hello = (await c.hello(secondary!.token, { name: "desktop" })) as { result: { node: string; client: { via: string } } };
+        expect(hello.result.node).toBe(primary!.d.identity.id);
+        expect(hello.result.client.via).toBe("relay");
+        return c;
+      }),
+    );
+    const whole = JSON.parse(JSON.stringify(primary.d.views.get("default"))) as unknown;
+    for (const got of await Promise.all(windows.map((c) => c.request<unknown>("view.get", { id: "default" })))) expect(got).toEqual(whole);
+    // past a few heartbeats: nothing closed, and the node linked once
+    await Bun.sleep(2500);
+    expect(fake.closes.filter((c) => c.kind === "link" || c.reason.includes("too big"))).toEqual([]);
+    expect(secondary.nodes.transitions.filter((t) => t.to === "linked").length).toBe(1);
+    expect(primary.d.nodes.linkedNodes()).toContain(secondary.identity.id);
+  }, 40_000);
 
   test("a backup through the relay takes a snapshot many times the server's largest message, and no link closes for it", async () => {
     // Sent whole, it closed the primary's link to the server (1006), and every machine's tunnel

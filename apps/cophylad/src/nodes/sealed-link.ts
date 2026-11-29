@@ -79,7 +79,7 @@ export async function sealLan(raw: LinkSocket, opts: { grant: string; kind: Seal
     if (timer) clearTimeout(timer);
   }
   const s = sealed;
-  return { send: (text) => s.send(text), close: (code = 1000, reason = "closed") => s.close(code, reason), ...out.socket, ...(raw.remote !== undefined ? { remote: raw.remote } : {}), ...(raw.buffered ? { buffered: raw.buffered } : {}) };
+  return { send: (text, o) => s.send(text, o), close: (code = 1000, reason = "closed") => s.close(code, reason), ...out.socket, ...(raw.remote !== undefined ? { remote: raw.remote } : {}), ...(raw.buffered ? { buffered: raw.buffered } : {}) };
 }
 
 /**
@@ -96,9 +96,9 @@ export async function openRelayLink(opts: { url: string; token: string; peer: st
     throw new RpcError(code === "denied" ? "denied" : "unavailable", `the relay: ${e instanceof Error ? e.message : String(e)}`, { provider: "server" });
   }
   return {
-    send: (text) => {
+    send: (text, o) => {
       if (!session.open) return false;
-      session.send(text);
+      session.send(text, o);
       return true;
     },
     close: (code = 1000, reason = "closed") => session.close(code, reason),

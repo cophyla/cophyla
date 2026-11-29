@@ -21,6 +21,27 @@ function pair(opts: { onRequestB?: (method: string, params: unknown) => unknown;
 }
 
 describe("rpc peer", () => {
+  test("a method that keeps the link goes out as urgent, its request and its answer; nothing else does", async () => {
+    const sent: [string, boolean][] = [];
+    const urgent = new Set(["node.heartbeat"]);
+    const note = (who: string, t: string, o?: { urgent?: boolean }) => {
+      const m = JSON.parse(t) as { method?: string; error?: unknown };
+      sent.push([`${who} ${m.method ?? (m.error ? "error" : "answer")}`, o?.urgent === true]);
+    };
+    const a: RpcPeer = new RpcPeer({ write: (t, o) => (note("a", t, o), queueMicrotask(() => b.onText(t)), true), urgent, log: silentLogger, label: "a" });
+    const b: RpcPeer = new RpcPeer({ write: (t, o) => (note("b", t, o), queueMicrotask(() => a.onText(t)), true), urgent, log: silentLogger, label: "b", onRequest: () => ({}) });
+    await a.request("node.heartbeat", { epoch: 1 });
+    await a.request("session.list", {});
+    a.notify("relay", {});
+    expect(sent).toEqual([
+      ["a node.heartbeat", true],
+      ["b answer", true],
+      ["a session.list", false],
+      ["b answer", false],
+      ["a relay", false],
+    ]);
+  });
+
   test("request and response, notification, and an error carried as a protocol error", async () => {
     const heard: unknown[] = [];
     const { a } = pair({

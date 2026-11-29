@@ -17,8 +17,10 @@ export class RawJson {
 }
 
 export interface RpcPeerOptions {
-  /** Sends one frame; false when the transport is gone. */
-  write: (text: string) => boolean;
+  /** Sends one frame; false when the transport is gone. `urgent`: it may overtake frames that are not. */
+  write: (text: string, opts?: { urgent?: boolean }) => boolean;
+  /** Methods whose requests and answers are urgent: what keeps the link, which a long frame must not hold up. */
+  urgent?: ReadonlySet<string>;
   log: Logger;
   /** A request from the peer. Return the result; throw an `RpcError` to answer with a failure. */
   onRequest?: (method: string, params: unknown, id: RpcId) => Promise<unknown> | unknown;
@@ -139,7 +141,7 @@ export class RpcPeer {
     }
     try {
       const result = await this.opts.onRequest(method, params, id);
-      this.write({ jsonrpc: "2.0", id, result: result === undefined ? null : result });
+      this.write({ jsonrpc: "2.0", id, result: result === undefined ? null : result }, this.opts.urgent?.has(method));
     } catch (e) {
       if (e instanceof RpcError) {
         this.write(failure(id, e.error));
@@ -151,13 +153,14 @@ export class RpcPeer {
     }
   }
 
-  write(message: unknown): boolean {
+  write(message: unknown, urgent = false): boolean {
     if (this.closed) return false;
+    const opts = urgent ? { urgent } : undefined;
     try {
       // an answer already written out as JSON is put in as it is
       const m = message as { result?: unknown; id?: unknown } | null;
-      if (m && m.result instanceof RawJson) return this.opts.write(`{"jsonrpc":"2.0","id":${JSON.stringify(m.id)},"result":${m.result.json}}`);
-      return this.opts.write(JSON.stringify(message));
+      if (m && m.result instanceof RawJson) return this.opts.write(`{"jsonrpc":"2.0","id":${JSON.stringify(m.id)},"result":${m.result.json}}`, opts);
+      return this.opts.write(JSON.stringify(message), opts);
     } catch (e) {
       this.opts.log.warn("write to peer failed", { peer: this.label(), error: e instanceof Error ? e.message : String(e) });
       return false;
@@ -197,7 +200,7 @@ export class RpcPeer {
       }
       this.pending.set(key, p);
       opts.onSent?.(id);
-      if (!this.write(params === undefined ? { jsonrpc: "2.0", id, method } : { jsonrpc: "2.0", id, method, params })) {
+      if (!this.write(params === undefined ? { jsonrpc: "2.0", id, method } : { jsonrpc: "2.0", id, method, params }, this.opts.urgent?.has(method))) {
         this.pending.delete(key);
         this.settle(p);
         reject(new RpcError("unavailable", `${method}: ${this.closed ? this.closeReason : "write failed"}`));

@@ -193,10 +193,31 @@ describe("cloud relay", () => {
     expect(d.cloud.tunnelPeers).toEqual([]);
   });
 
-  test("an answer too big for the server is not sent: the link and every tunnel on it hold, and the next answer comes", async () => {
+  test("an answer many times the server's largest message comes in pieces, and the link and the tunnel hold", async () => {
+    const s = await start({ fake: new FakeServer({ maxPayloadLength: 1024 * 1024 }) });
+    const { d, fake } = s;
+    const claimed = await pair(s);
+    const phone = new TunnelClient(claimed.relay!);
+    await phone.connect();
+    await phone.call("hello", { token: claimed.token, kind: "controller", name: "Pixel 8", audio: { in: false, out: false } });
+    // the view is some 3 MiB; an ask opened while it is on its way arrives too
+    const view = phone.call("view.get", { id: "default" });
+    const ask = d.asks.open({ type: "choice", source: { kind: "brain" }, title: "Meanwhile?", options: [{ id: "y", label: "Yes" }], answerableBy: ["user"] });
+    const got = (await view).result as { id: string; files: { path: string }[] };
+    expect(got).toEqual(JSON.parse(JSON.stringify(d.views.get("default"))));
+    await phone.next((n) => n.method === "ask.state" && (n.params as { id: string }).id === ask.id);
+    // and a long frame up: a message this long is refused by the chat, but it came whole
+    const up = await phone.call("chat.send", { text: "x".repeat(3 * 1024 * 1024) });
+    expect(up.error ?? up.result).toBeDefined();
+    expect((await phone.call("session.list", {})).result).toEqual({ sessions: [] });
+    expect(fake.closes.filter((c) => c.kind === "link" || c.reason.includes("too big"))).toEqual([]);
+    expect(fake.tunnelCount).toBe(1);
+  }, 20_000);
+
+  test("to an end that takes no pieces, an answer too big for the server is not sent: the link and every tunnel on it hold, and the next answer comes", async () => {
     // One message over the server's limit closed the primary's whole link (1006), and every
     // machine's tunnel with it, at each load of the view by a desktop on a relayed secondary.
-    const s = await start({ fake: new FakeServer({ maxPayloadLength: 1024 * 1024 }) });
+    const s = await start({ fake: new FakeServer({ maxPayloadLength: 1024 * 1024, noPieces: true }) });
     const { d, fake } = s;
     const claimed = await pair(s);
     const phone = new TunnelClient(claimed.relay!);

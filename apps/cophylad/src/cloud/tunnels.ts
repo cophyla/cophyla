@@ -19,7 +19,7 @@
 
 import { RpcError } from "@cophyla/protocol";
 import type { RelayCurve } from "@cophyla/protocol";
-import { derive, ephemeral, pairingPsk, pskFromHex, SEALED_BAD_RECORD, SealedSocket } from "@cophyla/relay";
+import { derive, ephemeral, FRAME_MAX, pairingPsk, pskFromHex, SEALED_BAD_RECORD, SealedSocket } from "@cophyla/relay";
 import type { Psk, SealedKind } from "@cophyla/relay";
 import { SERVER_MESSAGE_DEFAULT } from "./link.ts";
 import type { Logger } from "../log.ts";
@@ -115,11 +115,13 @@ export class Tunnels {
 
   /** `relay.open` from the server: derives the keys and serves the far end; answers this node's ephemeral key. */
   async accept(params: unknown): Promise<{ epk: string }> {
-    const p = (params ?? {}) as { peer?: unknown; kind?: unknown; epk?: unknown; curve?: unknown; subject?: unknown; login?: unknown };
+    const p = (params ?? {}) as { peer?: unknown; kind?: unknown; epk?: unknown; curve?: unknown; subject?: unknown; login?: unknown; pieces?: unknown };
     if (typeof p.peer !== "string" || typeof p.epk !== "string" || (p.kind !== "controller" && p.kind !== "node" && p.kind !== "pair" && p.kind !== "connection")) throw new RpcError("invalid", "relay.open: peer, kind and epk required");
     if (p.curve !== undefined && p.curve !== "x25519" && p.curve !== "p256") throw new RpcError("invalid", "relay.open: unknown curve");
     const curve = p.curve as RelayCurve | undefined;
     const peer = p.peer;
+    // a long frame goes in pieces, each a record, when the far end takes them; whole to one that does not
+    const pieces = p.pieces === true;
     let kind: OpenKind;
     let psk: Psk;
     let accept: (sock: NodeSocket) => NodeSocketHandler;
@@ -179,14 +181,15 @@ export class Tunnels {
         onText: (text) => entry.handler?.message(text),
         onClose: (code, reason) => this.ended(entry, code, reason),
       },
+      { pieces },
     );
     this.open.set(peer, entry);
     entry.handler = accept({
       send: (text, o) => {
         // Measured before it is sealed, so the tunnel's records stay in step: one bigger than the
         // server takes would close the whole link, and every machine's tunnel with it.
-        const bytes = relayedSize(text);
-        const max = this.deps.link.maxMessage?.() ?? SERVER_MESSAGE_DEFAULT;
+        const bytes = pieces ? text.length : relayedSize(text);
+        const max = pieces ? FRAME_MAX : (this.deps.link.maxMessage?.() ?? SERVER_MESSAGE_DEFAULT);
         if (bytes > max) {
           this.deps.log.warn("a message too big for the server was not sent", { peer, kind, bytes, max, head: text.slice(0, 80) });
           return;
@@ -196,8 +199,8 @@ export class Tunnels {
       close: (code, reason) => entry.sealed.close(code, reason),
       remote: `relay:${peer}`,
     });
-    this.deps.log.info("tunnel accepted", { peer, kind, curve: eph.curve, ...(kind === "pair" ? { account: p.login } : {}) });
-    return { epk: eph.publicKey };
+    this.deps.log.info("tunnel accepted", { peer, kind, curve: eph.curve, ...(pieces ? { pieces } : {}), ...(kind === "pair" ? { account: p.login } : {}) });
+    return { epk: eph.publicKey, ...(pieces ? { pieces } : {}) };
   }
 
   // --- frames -----------------------------------------------------------------------------------

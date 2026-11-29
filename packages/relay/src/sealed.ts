@@ -7,7 +7,8 @@
 // What waits to be sealed is in two queues, urgent (a phone's speech and voice state) and
 // the rest, and one record is sealed at a time, urgent first. Each queue keeps its own
 // order, and the sequence number is taken at the seal, so the far end opens the records in
-// the order they left and the record format is untouched.
+// the order they left and the record format is untouched. Where both ends take pieces (a
+// tunnel through the server), a long frame goes a piece at a time, each a record (pieces.ts).
 //
 // On a transport with nothing in front of it (the LAN), two frames in the clear set it up:
 // the initiator names the grant it holds, the kind of link and its ephemeral key; the
@@ -18,6 +19,7 @@
 //   hello  = {"v":"cophyla-sealed/1","grant":…,"kind":"node"|"enroll","epk":…,"curve":…}
 //   answer = {"epk":…} | {"error":…}
 
+import { InFrames, OutFrames } from "./pieces.ts";
 import { derive, ephemeral } from "./tunnel.ts";
 import type { Psk, RelayCurve, Tunnel, TunnelKind } from "./tunnel.ts";
 
@@ -49,8 +51,9 @@ export class SealedSocket {
   private sending: Promise<void> = Promise.resolve();
   private receiving: Promise<void> = Promise.resolve();
   /** The frames waiting to be sealed: urgent ones go first. */
-  private urgent: string[] = [];
-  private normal: string[] = [];
+  private frames: OutFrames;
+  /** The frames arriving in pieces, when both ends take them. */
+  private arriving?: InFrames;
   private pumping = false;
   /** No more is sent or handed on. */
   private closing = false;
@@ -59,10 +62,25 @@ export class SealedSocket {
   in = 0;
   out = 0;
 
-  constructor(tunnel: Tunnel, transport: SealedTransport, events: SealedEvents) {
+  /** `pieces`: the far end takes a frame in pieces, as this one does. */
+  constructor(tunnel: Tunnel, transport: SealedTransport, events: SealedEvents, opts: { pieces?: boolean } = {}) {
     this.tunnel = tunnel;
     this.transport = transport;
     this.events = events;
+    this.frames = new OutFrames(opts.pieces === true);
+    if (opts.pieces) {
+      this.arriving = new InFrames(
+        (count) => {
+          this.frames.came(count);
+          this.kick();
+        },
+        (text) => {
+          if (this.closing) return;
+          this.frames.push(text, true);
+          this.kick();
+        },
+      );
+    }
   }
 
   get open(): boolean {
@@ -73,24 +91,26 @@ export class SealedSocket {
   send(text: string, opts?: SealedSendOptions): boolean {
     if (this.closing) return false;
     this.out++;
-    (opts?.urgent ? this.urgent : this.normal).push(text);
-    if (!this.pumping) {
-      this.pumping = true;
-      this.sending = this.sending.then(() => this.pump());
-    }
+    this.frames.push(text, opts?.urgent);
+    this.kick();
     return true;
   }
 
-  /** Seals one record at a time, urgent first, until both queues are empty. */
+  private kick(): void {
+    if (this.pumping) return;
+    this.pumping = true;
+    this.sending = this.sending.then(() => this.pump());
+  }
+
+  /** Seals one record at a time, urgent first, until nothing waits but pieces the far end must make room for. */
   private async pump(): Promise<void> {
     try {
       for (;;) {
-        const text = this.urgent.shift() ?? this.normal.shift();
+        const text = this.frames.next(this.closing);
         if (text === undefined) return;
         const record = await this.tunnel.seal(text);
         if (this.ended) {
-          this.urgent = [];
-          this.normal = [];
+          this.frames.clear();
           return;
         }
         try {
@@ -100,8 +120,7 @@ export class SealedSocket {
         }
       }
     } catch (e) {
-      this.urgent = [];
-      this.normal = [];
+      this.frames.clear();
       this.fail(e instanceof Error ? e.message : String(e));
     } finally {
       this.pumping = false;
@@ -115,7 +134,9 @@ export class SealedSocket {
     this.receiving = this.receiving
       .then(() => this.tunnel.open(record))
       .then((text) => {
-        if (!this.ended && !this.failed) this.events.onText(text);
+        if (this.ended || this.failed) return;
+        const frame = this.arriving ? this.arriving.push(text) : text;
+        if (frame !== undefined) this.events.onText(frame);
       })
       .catch((e: unknown) => this.fail(e instanceof Error ? e.message : String(e)));
   }
@@ -137,6 +158,8 @@ export class SealedSocket {
   close(code = 1000, reason = "closed"): Promise<void> {
     if (this.closing) return this.sending;
     this.closing = true;
+    // what waits for the far end to make room leaves now
+    this.kick();
     this.sending = this.sending.then(() => this.end(code, reason, true));
     return this.sending;
   }

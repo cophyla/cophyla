@@ -319,8 +319,8 @@ export const serverLinkInbound = {
    * own. For `kind: pair`, `subject` and `login` name the account the phone signed in as.
    */
   "relay.open": {
-    params: z.object({ peer: z.string().min(1), kind: RelayPeerKind, epk: z.string(), curve: RelayCurve.optional(), subject: z.string().optional(), login: z.string().optional() }),
-    result: z.object({ epk: z.string() }),
+    params: z.object({ peer: z.string().min(1), kind: RelayPeerKind, epk: z.string(), curve: RelayCurve.optional(), subject: z.string().optional(), login: z.string().optional(), pieces: z.boolean().optional() }),
+    result: z.object({ epk: z.string(), pieces: z.boolean().optional() }),
   },
   /**
    * To the account's primary: a machine of the account (`by`, signed in there) asked to join

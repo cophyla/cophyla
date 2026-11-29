@@ -8,3 +8,4 @@ export * from "./tunnel.ts";
 export * from "./sealed.ts";
 export * from "./session.ts";
 export * from "./chunk.ts";
+export * from "./pieces.ts";
