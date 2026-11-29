@@ -141,6 +141,38 @@ describe("a node link through the server relay", () => {
     expect(primary.d.nodes.linkedNodes()).toContain(secondary.identity.id);
   });
 
+  test("a backup through the relay takes a snapshot many times the server's largest message, and no link closes for it", async () => {
+    // Sent whole, it closed the primary's link to the server (1006), and every machine's tunnel
+    // with it, each time a backup joined over the relay.
+    fake = new FakeServer({ maxPayloadLength: 4 * 1024 * 1024 });
+    const ph = signedInHome(fake);
+    primary = await startPrimary({ noLan: true, heartbeatMs: 2000, home: ph.home, toml: ph.toml, daemon: { cloud: { keys: [fake.publicKey] } } });
+    await waitFor(() => fake!.primaryOf()?.primary === primary!.d.identity.id, 5000);
+    // ~18 MB of kv: 24 MB as one sealed record, six times what this server takes
+    const row = "x".repeat(60_000);
+    for (let i = 0; i < 300; i++) primary.d.store.kv.put("talk", `s/${String(i).padStart(9, "0")}`, { text: row });
+    // writes go on while it is read
+    let n = 0;
+    const writer = setInterval(() => primary!.d.store.kv.put("wake", "tick", { n: ++n }), 5);
+    try {
+      secondary = await startSecondary(primary, { noEndpoint: true, relayOnly: true, backup: true, heartbeatMs: 2000 });
+      await linked(secondary, 10_000);
+      expect(secondary.nodes.via()).toBe("relay");
+      await waitFor(() => secondary!.nodes.replicaState?.snapshots === 1, 30_000);
+    } finally {
+      clearInterval(writer);
+    }
+    primary.d.store.kv.put("wake", "done", { n });
+    await waitFor(() => secondary!.store.kv.get("wake", "done") !== undefined, 10_000);
+    expect(secondary.store.kv.get("wake", "tick")).toEqual({ n });
+    expect(secondary.store.kv.get("talk", "s/000000299")).toEqual({ text: row });
+    // the primary's link to the server never closed, nor the backup's own: one link, one snapshot
+    expect(fake.closes.filter((c) => c.kind === "link")).toEqual([]);
+    expect(fake.closes.filter((c) => c.reason.includes("too big"))).toEqual([]);
+    expect(secondary.nodes.replicaState!.snapshots).toBe(1);
+    expect(secondary.nodes.transitions.filter((t) => t.to === "linked").length).toBe(1);
+  }, 60_000);
+
   test("with the relay off in config, a node whose grant holds a relay token never links through it", async () => {
     fake = new FakeServer();
     const ph = signedInHome(fake);

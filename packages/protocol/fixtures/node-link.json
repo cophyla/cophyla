@@ -254,6 +254,8 @@
       "params": [{ "node": "node_01ARZ3NDEKTSV4RRFFQ69G5FAW", "pipe": "n4", "share": "prt_01ARZ3NDEKTSV4RRFFQ69G5FP1" }, { "node": "node_01ARZ3NDEKTSV4RRFFQ69G5FAW", "pipe": "n5", "share": "prt_01ARZ3NDEKTSV4RRFFQ69G5FP1", "viewer": "node_01ARZ3NDEKTSV4RRFFQ69G5FAV" }],
       "results": [{ "window": 262144 }]
     },
+    "replicate.open": { "params": [{}], "results": [{ "id": "snap-1", "pieces": 104 }] },
+    "replicate.read": { "params": [{ "id": "snap-1", "piece": 0 }], "results": [{ "text": "{\"epoch\":3,\"seq\":120," }] },
     "replicate.snapshot": {
       "params": [{}],
       "results": [

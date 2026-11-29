@@ -8,6 +8,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { RpcError } from "@cophyla/protocol";
 import type { Message, Thread } from "@cophyla/protocol";
 import { isMethod, waitFor } from "./helpers.ts";
 import type { TestClient } from "./helpers.ts";
@@ -141,6 +142,25 @@ describe("replication to a backup", () => {
     rmSync(join(primary.d.paths.tools, "shout.ts"));
     await primary.d.editable.rescan();
     await waitFor(() => !existsSync(join(backup!.paths.tools, "shout.ts")), 10_000);
+  }, 30_000);
+
+  test("a primary that serves no pieces (before 0.32.2) is asked for the snapshot in one answer", async () => {
+    primary = await startPrimary({ heartbeatMs: 1000 });
+    primary.d.store.kv.put("wake", "rules", { rules: [1] });
+    const asked: string[] = [];
+    const inbound = (primary.d.nodes as unknown as { inbound: { onRequest: (peer: unknown, method: string, params: unknown, id: unknown) => Promise<unknown> } }).inbound;
+    const serve = inbound.onRequest.bind(inbound);
+    inbound.onRequest = async (peer, method, params, id) => {
+      if (method.startsWith("replicate.")) asked.push(method);
+      // what an older primary's switch ends in
+      if (method === "replicate.open" || method === "replicate.read") throw new RpcError("unsupported", `${method} is not served upward`);
+      return serve(peer, method, params, id);
+    };
+    backup = await startSecondary(primary, { backup: true, heartbeatMs: 1000 });
+    await linked(backup, 10_000);
+    await waitFor(() => backup!.nodes.replicaState?.snapshots === 1, 10_000);
+    expect(asked).toEqual(["replicate.open", "replicate.snapshot"]);
+    expect(backup.store.kv.get("wake", "rules")).toEqual({ rules: [1] });
   }, 30_000);
 
   test("a snapshot larger than the socket's default backpressure loses none of the records behind it", async () => {

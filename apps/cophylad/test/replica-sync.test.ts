@@ -10,7 +10,7 @@ import { join } from "node:path";
 import type { ReplicaSnapshot, ReplicaWrite, Thread } from "@cophyla/protocol";
 import { InlineBackground } from "../src/background/client.ts";
 import { silentLogger } from "../src/log.ts";
-import { Replica, Replicator } from "../src/nodes/replication.ts";
+import { Replica, Replicator, SYNC_RETRY_MS } from "../src/nodes/replication.ts";
 import { Store } from "../src/store/index.ts";
 
 const thread = (id: string, at: number): Thread => ({ id, startedAt: at, tags: [], sessions: [] });
@@ -73,6 +73,120 @@ describe("a backup's sync", () => {
       expect(parsed.tables.threads.map((t) => (t as Thread).id)).toEqual(["thr_01ARZ3NDEKTSV4RRFFQ69G5FB1"]);
       expect(parsed.files).toEqual([]);
       replicator.stop();
+    } finally {
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("the snapshot is read in pieces that join into its JSON, and kept no longer than it is read", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cophyla-test-replica-"));
+    const store = new Store(":memory:");
+    store.migrate();
+    try {
+      const replicator = new Replicator({ store, paths: paths(home) as never, epoch: () => 3, log: silentLogger, background: new InlineBackground(store.db) });
+      // two-unit characters all through, at both parities, so a cut falls inside one; quotes and backslashes grow in the frame
+      store.kv.put("talk", "a", { text: "\u{1F600}".repeat(400_000) });
+      store.kv.put("talk", "b", { text: "x" + "\u{1F600}".repeat(400_000) });
+      store.kv.put("talk", "c", { text: '"\\'.repeat(200_000) });
+      const whole = JSON.parse((await replicator.snapshotJson()).json) as ReplicaSnapshot;
+      const read = (id: string, pieces: number) => {
+        let text = "";
+        for (let n = 0; n < pieces; n++) {
+          // as the link carries it: a piece cut inside a character survives the frame
+          const frame = JSON.stringify(replicator.readSnapshot("node_b", id, n));
+          expect(Buffer.byteLength(frame)).toBeLessThan(2 * 1024 * 1024);
+          text += (JSON.parse(Buffer.from(frame, "utf8").toString("utf8")) as { text: string }).text;
+        }
+        return JSON.parse(text) as ReplicaSnapshot;
+      };
+
+      // none for a node that is no attached backup
+      await expect(replicator.openSnapshot("node_b")).rejects.toThrow(/link ended/);
+      replicator.attach({ id: "node_b", notify: () => true });
+      const a = await replicator.openSnapshot("node_b");
+      expect(a.pieces).toBeGreaterThan(3);
+      expect(read(a.id, a.pieces)).toEqual(whole);
+      // its last piece was read: it is gone
+      expect(replicator.reading).toBe(0);
+      expect(() => replicator.readSnapshot("node_b", a.id, 0)).toThrow(/no such snapshot/);
+
+      // another takes the place of one half read, and is no one else's
+      const b = await replicator.openSnapshot("node_b");
+      replicator.readSnapshot("node_b", b.id, 0);
+      const c = await replicator.openSnapshot("node_b");
+      expect(replicator.reading).toBe(1);
+      expect(() => replicator.readSnapshot("node_b", b.id, 1)).toThrow(/no such snapshot/);
+      expect(() => replicator.readSnapshot("node_c", c.id, 0)).toThrow(/no such snapshot/);
+      expect(() => replicator.readSnapshot("node_b", c.id, c.pieces)).toThrow(/no piece/);
+      // the link's end takes it, and one whose link ended while the tables were read is never kept
+      replicator.detach("node_b");
+      expect(replicator.reading).toBe(0);
+      replicator.attach({ id: "node_b", notify: () => true });
+      const late = replicator.openSnapshot("node_b");
+      replicator.detach("node_b");
+      replicator.attach({ id: "node_b", notify: () => true });
+      await expect(late).rejects.toThrow(/link ended/);
+      expect(replicator.reading).toBe(0);
+      replicator.stop();
+    } finally {
+      store.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("after a sync that failed, nothing is applied and none is tried for a while; then one is, and the writes go on", async () => {
+    const home = mkdtempSync(join(tmpdir(), "cophyla-test-replica-"));
+    const store = new Store(":memory:");
+    store.migrate();
+    let now = 1_000_000;
+    let fetched = 0;
+    let answer: () => Promise<ReplicaSnapshot> = () => Promise.reject(new Error("no answer"));
+    const empty = (seq: number): ReplicaSnapshot => ({ epoch: 1, seq, tables: { threads: [], messages: [], tasks: [], workspaces: [], kv: [] }, files: [] });
+    const replica = new Replica({
+      store,
+      paths: paths(home) as never,
+      selfNode: "node_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      rescan: async () => {},
+      fetchSnapshot: () => {
+        fetched++;
+        return answer();
+      },
+      now: () => now,
+      log: silentLogger,
+    });
+    const w = (seq: number): ReplicaWrite => ({ epoch: 1, seq, table: "threads", op: "upsert", row: thread(`thr_01ARZ3NDEKTSV4RRFFQ69G5F${String(seq).padStart(2, "0")}`, seq) });
+    try {
+      answer = () => Promise.resolve(empty(5));
+      await replica.sync();
+      expect(replica.position).toEqual({ epoch: 1, seq: 5 });
+      expect(fetched).toBe(1);
+
+      // a gap, and the snapshot it asks for fails with a write held meanwhile
+      answer = () => Promise.reject(new Error("no answer"));
+      replica.onWrite(w(9));
+      replica.onWrite(w(10));
+      await Bun.sleep(5);
+      expect(fetched).toBe(2);
+      // each of these asked the primary to read its tables whole, again and again; and 6, which
+      // follows on from where this one is, may be another run's: the ones before it are unknown
+      for (const seq of [11, 12, 6]) replica.onWrite(w(seq));
+      await Bun.sleep(5);
+      expect(fetched).toBe(2);
+      expect(replica.position).toEqual({ epoch: 1, seq: 5 });
+      expect(store.threads.dump()).toEqual([]);
+
+      // later the next write asks again, and from there they are applied
+      now += SYNC_RETRY_MS;
+      answer = () => Promise.resolve(empty(13));
+      replica.onWrite(w(13));
+      await Bun.sleep(5);
+      expect(fetched).toBe(3);
+      expect(replica.position).toEqual({ epoch: 1, seq: 13 });
+      replica.onWrite(w(14));
+      expect(replica.position.seq).toBe(14);
+      expect(store.threads.dump().length).toBe(1);
+      expect(fetched).toBe(3);
     } finally {
       store.close();
       rmSync(home, { recursive: true, force: true });

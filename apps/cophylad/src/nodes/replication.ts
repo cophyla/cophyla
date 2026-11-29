@@ -16,9 +16,16 @@
 // the writes that arrive while it syncs and applies the ones past the snapshot's sequence after
 // it (each write is a whole row or a delete by key, so one applied twice is no harm), instead of
 // dropping them and finding a gap that asks for another snapshot.
+//
+// The backup reads that text in pieces, each asked for once the one before it came, so no
+// message is bigger than a link carries: whole (52 MB on a node with a long history, 69 MB
+// sealed for the relay) it closed the primary's server link, and every machine's tunnel with it,
+// when a backup joined over the relay, and ended a link on a data channel. After a sync that
+// failed, the next is SYNC_RETRY_MS later at the soonest, and nothing is applied until one succeeds.
 
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { RpcError } from "@cophyla/protocol";
 import type { ReplicaFile, ReplicaSnapshot, ReplicaWrite } from "@cophyla/protocol";
 import type { Paths } from "../config/load.ts";
 import { snapshotFiles, snapshotTree } from "../editable/watcher.ts";
@@ -36,6 +43,17 @@ export const EXCLUDED_KV_NS = [...PROFILE_KV_NS, "update", LOCAL_GRANTS_NS, VOIC
 
 /** Writes and files a backup keeps while it syncs; past it, the sync ends in another snapshot. */
 const HELD_MAX = 10_000;
+
+/**
+ * Characters of a snapshot's text in one piece: at their biggest (three bytes each, or a quote
+ * or backslash escaped) sealed and in base64 some 2 MiB, under what any server takes (4 MiB
+ * before 0.12.2) and what a data channel may have unacknowledged (8 MiB).
+ */
+export const SNAPSHOT_PIECE = 512 * 1024;
+/** A snapshot none of whose pieces was read for this long is let go. */
+export const SNAPSHOT_IDLE_MS = 2 * 60_000;
+/** How long after a sync that failed a backup may try another: each has the primary read its tables whole. */
+export const SYNC_RETRY_MS = 30_000;
 
 const TEXT_EXT = new Set([".ts", ".js", ".mjs", ".md", ".json", ".html", ".css", ".txt", ".toml", ".svg"]);
 
@@ -106,6 +124,9 @@ export class Replicator {
   private deps: ReplicatorDeps;
   private backups = new Map<string, Backup>();
   private seqValue = 0;
+  /** The snapshot each backup is reading in pieces, by the backup: one at most. */
+  private reads = new Map<string, { id: string; text: string; timer: ReturnType<typeof setTimeout> }>();
+  private readSeq = 0;
 
   constructor(deps: ReplicatorDeps) {
     this.deps = deps;
@@ -128,6 +149,7 @@ export class Replicator {
   stop(): void {
     this.deps.store.onWrite = undefined;
     this.backups.clear();
+    for (const id of [...this.reads.keys()]) this.endRead(id);
   }
 
   attach(backup: Backup): void {
@@ -136,6 +158,52 @@ export class Replicator {
 
   detach(id: string): void {
     this.backups.delete(id);
+    this.endRead(id);
+  }
+
+  /** How many snapshots are kept to be read, for the tests. */
+  get reading(): number {
+    return this.reads.size;
+  }
+
+  /** A snapshot for an attached backup to read in pieces, taking the place of one it was reading. */
+  async openSnapshot(backup: string): Promise<{ id: string; pieces: number }> {
+    const link = this.backups.get(backup);
+    const text = link ? (await this.snapshotJson()).json : "";
+    // its link may have ended, or been replaced, while the tables were read
+    if (!link || this.backups.get(backup) !== link) throw new RpcError("unavailable", "the backup's link ended");
+    this.endRead(backup);
+    const id = `snap-${++this.readSeq}`;
+    this.reads.set(backup, { id, text, timer: this.idle(backup) });
+    return { id, pieces: Math.ceil(text.length / SNAPSHOT_PIECE) };
+  }
+
+  /** One piece of the snapshot a backup opened; the snapshot is let go once its last was read. */
+  readSnapshot(backup: string, id: string, piece: number): { text: string } {
+    const read = this.reads.get(backup);
+    if (!read || read.id !== id) throw new RpcError("not_found", "no such snapshot: it was read, replaced or let go");
+    const at = piece * SNAPSHOT_PIECE;
+    if (at >= read.text.length) throw new RpcError("invalid", `the snapshot has no piece ${piece}`);
+    const text = read.text.slice(at, at + SNAPSHOT_PIECE);
+    if (at + SNAPSHOT_PIECE >= read.text.length) this.endRead(backup);
+    else {
+      clearTimeout(read.timer);
+      read.timer = this.idle(backup);
+    }
+    return { text };
+  }
+
+  private idle(backup: string): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => this.endRead(backup), SNAPSHOT_IDLE_MS);
+    timer.unref?.();
+    return timer;
+  }
+
+  private endRead(backup: string): void {
+    const read = this.reads.get(backup);
+    if (!read) return;
+    clearTimeout(read.timer);
+    this.reads.delete(backup);
   }
 
   private write(w: StoreWrite): void {
@@ -183,6 +251,8 @@ export interface ReplicaDeps {
   fetchSnapshot: () => Promise<ReplicaSnapshot>;
   /** The primary's grants changed here, by a write or a snapshot: whatever a grant that went held on this node is closed. */
   onGrantsChanged?: () => void;
+  /** The time, for the tests. */
+  now?: () => number;
   log: Logger;
 }
 
@@ -194,6 +264,10 @@ export class Replica {
   private syncing?: Promise<void>;
   /** What came while a snapshot was being taken: applied after it, past its sequence. Too much and another snapshot is taken. */
   private held?: { writes: ReplicaWrite[]; files: ReplicaFile[]; over: boolean };
+  /** A gap was found or a sync failed, and none has succeeded since: no write is applied, not even one that would follow on. */
+  private behind = false;
+  /** No sync before this: the last one failed. */
+  private retryAt = 0;
   private rescanTimer?: ReturnType<typeof setTimeout>;
   /** Snapshots taken, for the tests. */
   snapshots = 0;
@@ -216,6 +290,10 @@ export class Replica {
     return { epoch: this.epoch, seq: this.seq };
   }
 
+  private now(): number {
+    return this.deps.now?.() ?? Date.now();
+  }
+
   private remember(): void {
     this.deps.store.meta.set("replica", JSON.stringify({ epoch: this.epoch, seq: this.seq }));
   }
@@ -225,8 +303,14 @@ export class Replica {
     if (this.syncing) return this.syncing;
     this.held = { writes: [], files: [], over: false };
     this.syncing = (async () => {
-      const snapshot = await this.deps.fetchSnapshot();
-      await this.applySnapshot(snapshot);
+      try {
+        const snapshot = await this.deps.fetchSnapshot();
+        await this.applySnapshot(snapshot);
+      } catch (e) {
+        this.behind = true;
+        this.retryAt = this.now() + SYNC_RETRY_MS;
+        throw e;
+      }
     })().finally(() => {
       this.syncing = undefined;
       const held = this.held;
@@ -250,6 +334,8 @@ export class Replica {
     this.deps.store.applySnapshot(snapshot, { selfNode: this.deps.selfNode, keepKvNs: EXCLUDED_KV_NS });
     this.epoch = snapshot.epoch;
     this.seq = snapshot.seq;
+    this.behind = false;
+    this.retryAt = 0;
     this.remember();
     this.deps.onGrantsChanged?.();
     await this.deps.rescan();
@@ -259,6 +345,9 @@ export class Replica {
   /** What came during a sync, after its snapshot: the writes past it in order, then the files. */
   private replay(held: { writes: ReplicaWrite[]; files: ReplicaFile[]; over: boolean }): void {
     if (held.over) {
+      // what came in between was not kept: behind until another snapshot
+      this.behind = true;
+      if (this.now() < this.retryAt) return;
       this.deps.log.info("replica: too much came during the sync; taking another snapshot");
       void this.sync().catch((e: unknown) => this.deps.log.warn("replica sync failed", { error: e instanceof Error ? e.message : String(e) }));
       return;
@@ -278,7 +367,9 @@ export class Replica {
       this.hold((h) => h.writes.push(w));
       return;
     }
-    if (w.epoch !== this.epoch || w.seq !== this.seq + 1) {
+    if (this.behind || w.epoch !== this.epoch || w.seq !== this.seq + 1) {
+      this.behind = true;
+      if (this.now() < this.retryAt) return;
       this.deps.log.info("replica behind; taking a snapshot", { have: this.position, got: { epoch: w.epoch, seq: w.seq } });
       void this.sync().catch((e: unknown) => this.deps.log.warn("replica sync failed", { error: e instanceof Error ? e.message : String(e) }));
       return;

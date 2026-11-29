@@ -788,11 +788,33 @@ export class Outbound {
     return peer.notify(method, params);
   }
 
-  /** Asks the primary for a whole replica snapshot. */
+  /** Asks the primary for a whole replica snapshot: in pieces, or in one answer from a primary that serves none. */
   async fetchSnapshot(): Promise<ReplicaSnapshot> {
     const peer = this.peer;
     if (!peer?.open) throw new RpcError("unavailable", "not linked");
-    const r = await peer.request("replicate.snapshot", {}, { timeoutMs: 60_000 });
+    const timeoutMs = 60_000;
+    const opened = await peer.request("replicate.open", {}, { timeoutMs }).catch((e: unknown) => {
+      if (e instanceof RpcError && e.code === "unsupported") return undefined;
+      throw e;
+    });
+    let r: unknown;
+    if (opened === undefined) r = await peer.request("replicate.snapshot", {}, { timeoutMs });
+    else {
+      const snap = nodeLinkRequests["replicate.open"].result.safeParse(opened);
+      if (!snap.success) throw new RpcError("invalid", "bad answer to replicate.open");
+      const texts: string[] = [];
+      // each once the one before it came: a slow line is never sent more than one
+      for (let piece = 0; piece < snap.data.pieces; piece++) {
+        const got = nodeLinkRequests["replicate.read"].result.safeParse(await peer.request("replicate.read", { id: snap.data.id, piece }, { timeoutMs }));
+        if (!got.success) throw new RpcError("invalid", "bad piece of a snapshot");
+        texts.push(got.data.text);
+      }
+      try {
+        r = JSON.parse(texts.join(""));
+      } catch {
+        throw new RpcError("invalid", "the snapshot's pieces do not join into its JSON");
+      }
+    }
     const parsed = nodeLinkRequests["replicate.snapshot"].result.safeParse(r);
     if (!parsed.success) throw new RpcError("invalid", "bad snapshot");
     return parsed.data;

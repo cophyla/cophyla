@@ -203,6 +203,16 @@ export const nodeLinkRequests = {
   /** Backup → primary: everything the replica needs, at the primary's current epoch and sequence. */
   "replicate.snapshot": { params: Empty, result: ReplicaSnapshot },
   /**
+   * Backup → primary: a snapshot taken now, its JSON text kept on the primary to be read in
+   * `pieces` by `replicate.read`, 0 first, one at a time: whole it can be tens of MB, more than
+   * the server or a data channel carries. One is kept for a backup at once, until its last piece
+   * was read, the link ended or nothing was read for a while. A primary before 0.32.2 answers
+   * `unsupported`, and is asked for `replicate.snapshot`.
+   */
+  "replicate.open": { params: Empty, result: z.object({ id: z.string().min(1), pieces: z.number().int().positive() }) },
+  /** Backup → primary: one piece of the snapshot `replicate.open` named; the pieces joined are the JSON of a `ReplicaSnapshot`. */
+  "replicate.read": { params: z.object({ id: z.string().min(1), piece: z.number().int().nonnegative() }), result: z.object({ text: z.string() }) },
+  /**
    * Secondary → primary: have `node`'s host accept a viewer's PIN — the secondary's own
    * viewer pairing with a desktop it cannot reach directly. Gated on the primary as the
    * secondary node, then forwarded to `node` (or served there when it is the primary).

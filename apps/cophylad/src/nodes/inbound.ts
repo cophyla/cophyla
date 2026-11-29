@@ -727,6 +727,16 @@ export class Inbound {
         if (!peer.info.backup) throw new RpcError("denied", "not a backup");
         return this.deps.replicator.snapshotJson();
       }
+      case "replicate.open": {
+        if (!peer.info.backup) throw new RpcError("denied", "not a backup");
+        return this.deps.replicator.openSnapshot(peer.id);
+      }
+      case "replicate.read": {
+        if (!peer.info.backup) throw new RpcError("denied", "not a backup");
+        const parsed = nodeLinkRequests["replicate.read"].params.safeParse(params ?? {});
+        if (!parsed.success) throw new RpcError("invalid", "bad replicate.read", parsed.error.issues);
+        return this.deps.replicator.readSnapshot(peer.id, parsed.data.id, parsed.data.piece);
+      }
       case "remote.pair": {
         if (peer.info.hands) throw new RpcError("denied", "a hands node pairs no viewer with another node's desktop");
         // Gated here as the secondary node, then carried to the desktop's owner, whose gate asks the user.
