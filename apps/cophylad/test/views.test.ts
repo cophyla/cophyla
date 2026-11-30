@@ -353,6 +353,24 @@ describe("views: the real built-in directory", () => {
     expect(secondary).toBeLessThan(8 * 1024 * 1024 - 64 * 1024);
   });
 
+  test("a phone's view is served without pdf.js, under the same version, and comes to under half of it", () => {
+    // The phone app gives view.get 30 s; through the relay from the desk the whole view took 25 s.
+    const whole = views.get("default");
+    const lean = views.get("default", { lean: true });
+    expect(lean.version).toBe(whole.version);
+    expect(whole.files.some((f) => f.path.startsWith("vendor/pdfjs/"))).toBe(true);
+    expect(lean.files.some((f) => f.path.startsWith("vendor/pdfjs/"))).toBe(false);
+    expect(lean.files.length).toBe(whole.files.filter((f) => !f.path.startsWith("vendor/pdfjs/")).length);
+    // nothing the view loads at its start is left out: every module the entry reaches statically is there
+    const served = new Set(lean.files.map((f) => f.path));
+    for (const f of lean.files) {
+      if (f.mime !== "text/javascript" || !f.text) continue;
+      for (const m of f.text.matchAll(/\bfrom\s*"\.\/([^"]+)"/g)) expect(served.has(m[1]!)).toBe(true);
+    }
+    const size = (c: object) => JSON.stringify(c).length;
+    expect(size(lean)).toBeLessThan(size(whole) * 0.55);
+  });
+
   test("every src and href in the default view's entry names a served file, and every .ts transpiles", () => {
     const content = views.get("default");
     const served = new Set(content.files.map((f) => f.path));

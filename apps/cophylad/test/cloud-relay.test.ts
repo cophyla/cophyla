@@ -200,11 +200,11 @@ describe("cloud relay", () => {
     const phone = new TunnelClient(claimed.relay!);
     await phone.connect();
     await phone.call("hello", { token: claimed.token, kind: "controller", name: "Pixel 8", audio: { in: false, out: false } });
-    // the view is some 3 MiB; an ask opened while it is on its way arrives too
+    // a phone's view is some 1.4 MiB, without pdf.js; an ask opened while it is on its way arrives too
     const view = phone.call("view.get", { id: "default" });
     const ask = d.asks.open({ type: "choice", source: { kind: "brain" }, title: "Meanwhile?", options: [{ id: "y", label: "Yes" }], answerableBy: ["user"] });
     const got = (await view).result as { id: string; files: { path: string }[] };
-    expect(got).toEqual(JSON.parse(JSON.stringify(d.views.get("default"))));
+    expect(got).toEqual(JSON.parse(JSON.stringify(d.views.get("default", { lean: true }))));
     await phone.next((n) => n.method === "ask.state" && (n.params as { id: string }).id === ask.id);
     // and a long frame up: a message this long is refused by the chat, but it came whole
     const up = await phone.call("chat.send", { text: "x".repeat(3 * 1024 * 1024) });
@@ -223,7 +223,7 @@ describe("cloud relay", () => {
     const phone = new TunnelClient(claimed.relay!);
     await phone.connect();
     await phone.call("hello", { token: claimed.token, kind: "controller", name: "Pixel 8", audio: { in: false, out: false } });
-    // the view is some 3 MiB: past this server's 1 MiB, it is held back and the phone hears nothing of it
+    // a phone's view is some 1.4 MiB: past this server's 1 MiB, it is held back and the phone hears nothing of it
     const view = phone.call("view.get", { id: "default" });
     expect(await Promise.race([view.then(() => "answered"), sleep(1500).then(() => "held")])).toBe("held");
     expect(fake.closes.filter((c) => c.kind === "link")).toEqual([]);

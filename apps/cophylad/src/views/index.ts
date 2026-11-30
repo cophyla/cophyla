@@ -19,6 +19,14 @@ import type { Transpile } from "./files.ts";
 export const BUILTIN_VIEWS_DIR: string = join(import.meta.dir, "..", "..", "views");
 
 const KV_NS = "views";
+/**
+ * What a phone's view is served without: pdf.js (1.7 MB of the default view's 3.1), which the view
+ * loads only when a PDF opens. The phone app takes the whole view in one request it gives 30 s,
+ * after the platform or the view changes, and through the relay from a home connection's upload
+ * that is not enough time for all of it (25 s for the view alone, measured 2026-11-30); a phone
+ * then shows no view at all. Without it, the phone reads a PDF as a file it cannot show.
+ */
+export const LEAN_SKIPS: readonly string[] = ["vendor/pdfjs/"];
 const KV_DEFAULT = "default";
 const FALLBACK_ID = "default";
 
@@ -97,16 +105,18 @@ export class Views {
     return [...new Set(out)];
   }
 
-  get(id: string): ViewContent {
+  /** A view's files; `lean`, without what only some of it loads late (`LEAN_SKIPS`), for a phone. Its version is the whole view's either way. */
+  get(id: string, opts: { lean?: boolean } = {}): ViewContent {
     const view = this.find(id);
     const files = walk(view.dir, { onSkip: (path, reason) => this.log.debug("view file skipped", { view: id, path, reason }) });
     if (!files.some((f) => f.path === view.manifest.entry)) {
       throw new RpcError("not_found", `view ${id}: entry ${view.manifest.entry} is not among its files`);
     }
+    const served = opts.lean ? files.filter((f) => !LEAN_SKIPS.some((skip) => f.path.startsWith(skip))) : files;
     return {
       id,
       version: versionOf(files),
-      files: files.map((f) => toViewFile(f.path, f.bytes, this.transpile)),
+      files: served.map((f) => toViewFile(f.path, f.bytes, this.transpile)),
     };
   }
 

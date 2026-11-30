@@ -304,7 +304,8 @@ export function viewMethods(deps: ViewDeps): MethodTable {
     },
     "view.get": {
       target: (p) => p.id,
-      handler: (p) => deps.views.get(p.id),
+      // a phone takes it lean: all of it does not reach a phone on the relay in the time it waits
+      handler: (p, ctx) => deps.views.get(p.id, { lean: ctx.client.kind === "controller" }),
     },
     "view.setDefault": {
       target: (p) => p.id,
