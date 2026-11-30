@@ -107,6 +107,7 @@ import { PortsControl } from "./portctl.ts";
 import { newPortsUi } from "./portmodel.ts";
 import { paintListens } from "./listen.ts";
 import { ListenControl, newListenUi } from "./listenctl.ts";
+import { CHAT, ChatFiles, chatNode } from "./chatfiles.ts";
 
 const rpc = new HostRpc();
 const webview = webView2(window);
@@ -141,6 +142,7 @@ const ui: UiState = {
   viewerWrap: false,
   viewerSource: false,
   team: newTeamUi(),
+  chatFiles: new Map(),
   talk: newTalkUi(),
   track: newTrackUi(),
   notes: newNoteUi(),
@@ -183,6 +185,18 @@ const team = new TeamControl({
   selectGroup: (id) => selectGroup(id),
   putRailAway: () => putRailAway(),
   phone: () => phone.matches,
+});
+// Files attached to a message for an agent: sent to its machine first, the message once they are there (chatfiles.ts).
+const chatFiles = new ChatFiles({
+  rpc,
+  state,
+  files: ui.chatFiles,
+  draw: () => draw(),
+  transfer: (t) => dispatch({ type: "transfer.state", params: t }),
+  // WebView2 says where a file picked in the app is, as it says a dropped one's
+  ...(webview ? { pathsOf: (files) => (state.hostFilePaths ? dropped.paths(files as File[]) : Promise.reject(new Error("no paths here"))) } : {}),
+  deliver: (owner, typed, prefix) => (owner === CHAT ? chatTyped(typed, prefix) : send(owner, typed, prefix)),
+  fail: (prefix, e) => fail(prefix, e),
 });
 const lead = new LeadControl({
   rpc,
@@ -703,6 +717,8 @@ rpc.onNotification((n) => {
     case "transfer.state": {
       const t = n.params as Transfer;
       dispatch({ type: "transfer.state", params: t });
+      // a file attached to a message landed: the message waiting for it may go
+      chatFiles.sync();
       // what landed in the folder Files shows is listed there
       if (t.state === "done" && t.to.node === shownExplorer()?.node) explorerSoon();
       return;
@@ -822,6 +838,8 @@ async function loadTransfers(): Promise<void> {
   try {
     const { transfers } = await rpc.request<{ transfers: Transfer[] }>("transfer.list", {});
     dispatch({ type: "transfers", transfers });
+    // one that landed while the link was down: a message waiting for it goes now
+    chatFiles.sync();
   } catch {
     dispatch({ type: "transfers", transfers: [] });
   }
@@ -2093,16 +2111,32 @@ function fillChat(): void {
   });
 }
 
-async function chat(text: string): Promise<void> {
-  const params = parseComposer(text, state.quick);
-  if (!params) return;
+/** Sends to the chat, with the paths of the files attached to it first (`prefix`): whether it went. */
+async function chat(text: string, prefix = ""): Promise<boolean> {
+  const parsed = parseComposer(text, state.quick);
+  if (!parsed && !prefix) return false;
+  const params = parsed ? { ...parsed, text: `${prefix}${parsed.text}` } : { text: prefix.trimEnd(), ...(state.quick ? { mode: "quick" as const } : {}) };
   typing(false);
   try {
     await rpc.request<{ message: string }>("chat.send", params);
     dispatch({ type: "quick.toggle", quick: false });
+    return true;
   } catch (e) {
     fail("chat", e);
+    return false;
   }
+}
+
+/** The chat's message that waited for its files: sent, and the field emptied of it then. */
+async function chatTyped(typed: string, prefix: string): Promise<boolean> {
+  const went = await chat(typed, prefix);
+  const input = roots.composer.querySelector<HTMLTextAreaElement>(".composer-text");
+  if (went && input && input.value === typed) {
+    input.value = "";
+    fitField(input);
+  }
+  draw();
+  return went;
 }
 
 // `chat.typing` at most every TYPING_MS while the composer changes; `active: false` on send, empty input or blur.
@@ -2407,7 +2441,7 @@ function showDictated(d: Dictation, words: string): void {
 /** Stop and send: what is written where the dictation began is sent there, as its Send would send it, whatever shows now. */
 function sendHome(home: Home): void {
   if (holds(home)) home.field.form?.requestSubmit();
-  else if (home.session !== undefined) void send(home.session, homeText(home));
+  else if (home.session !== undefined && !chatFiles.submit(home.session, homeText(home))) void send(home.session, homeText(home));
   else if (home.group !== undefined) void team.postText(home.group, homeText(home));
 }
 
@@ -2478,9 +2512,10 @@ function cancelVoice(): void {
   rpc.request("voice.ptt", { active: false, cancel: true }).catch((e: unknown) => fail("cancel", e));
 }
 
-async function send(session: string, text: string): Promise<void> {
-  const trimmed = text.trim();
-  if (!trimmed) return;
+/** Sends to a session what was typed, with the paths of the files attached to it first (`prefix`): whether it went. */
+async function send(session: string, text: string, prefix = ""): Promise<boolean> {
+  const trimmed = `${prefix}${text.trim()}`.trimEnd();
+  if (!trimmed) return false;
   // shown far back: the newest comes first, where what is sent lands
   if (state.sessions.get(session)?.window) await latest(session);
   try {
@@ -2492,8 +2527,10 @@ async function send(session: string, text: string): Promise<void> {
       input.value = "";
       fitField(input);
     }
+    return true;
   } catch (e) {
     fail("send", e);
+    return false;
   }
 }
 
@@ -4169,6 +4206,59 @@ function dropTarget(target: EventTarget | null): "terminal" | "field" | "pane" |
   return undefined;
 }
 
+/** Whose composer a form is: a session's send form (the session it shows), or the chat's. */
+function composerOwner(form: Element | null): string | undefined {
+  if (!form) return undefined;
+  if (form.matches("form.send")) return (form as HTMLElement).dataset["session"] || undefined;
+  if (form.matches("form.composer-form")) return CHAT;
+  return undefined;
+}
+
+/** The paperclip and the strip of files attached to a message for an agent; false for any other press. */
+function chatFilesClick(target: HTMLElement): boolean {
+  const owner = target.closest<HTMLElement>(".chat-files")?.dataset["owner"];
+  const key = target.dataset["key"];
+  switch (target.dataset["action"]) {
+    case "chat-attach":
+      target.closest("form")?.querySelector<HTMLInputElement>(".chat-pick")?.click();
+      return true;
+    case "chat-file-remove":
+      if (owner && key) chatFiles.remove(owner, key);
+      return true;
+    case "chat-file-relay":
+      if (owner && key) chatFiles.relayOk(owner, key);
+      return true;
+    case "chat-files-cancel":
+      if (owner) chatFiles.cancelWait(owner);
+      return true;
+    default:
+      return false;
+  }
+}
+
+/** The agent's chat a drop on the pane or on a composer's field goes to: the composer's under the pane, or the field's own. */
+function dropOwner(where: "terminal" | "field" | "pane" | "files", target: EventTarget | null): string | undefined {
+  if (where === "pane") return composerOwner(composerInput()?.closest("form") ?? null);
+  if (where === "field") return composerOwner(target instanceof Element && target.matches(".send-text, .composer-text") ? target.closest("form") : null);
+  return undefined;
+}
+
+/**
+ * Files from a phone's or a browser's own device dropped on an agent's chat, where the app cannot
+ * say their paths: uploaded and attached to the message. Handled here, before the rest.
+ */
+function chatUploadDrop(ev: DragEvent, drop: boolean): boolean {
+  const data = ev.dataTransfer;
+  if (state.hostFilePaths || !data || !data.types.includes("Files") || !state.scopes.includes("terminal")) return false;
+  const where = dropTarget(ev.target);
+  const owner = where === "pane" || where === "field" ? dropOwner(where, ev.target) : undefined;
+  if (owner === undefined) return false;
+  ev.preventDefault();
+  data.dropEffect = "copy";
+  if (drop) chatFiles.pick(owner, Array.from(data.files));
+  return true;
+}
+
 /**
  * A drag over the group shown, which takes photos and files: a row of Files by its path, files
  * from the desktop by theirs where the host can say them (they stay where they are), and files
@@ -4201,6 +4291,16 @@ function groupDrop(ev: DragEvent, drop: boolean): boolean {
   return true;
 }
 
+// Files pasted into an agent's chat's field are attached (a screenshot, files copied in a file manager), not their names typed.
+document.addEventListener("paste", (ev) => {
+  const field = ev.target as Element | null;
+  const owner = field?.matches?.(".send-text, .composer-text") ? composerOwner(field.closest("form")) : undefined;
+  const files = Array.from(ev.clipboardData?.files ?? []);
+  if (owner === undefined || files.length === 0 || !state.scopes.includes("terminal")) return;
+  ev.preventDefault();
+  chatFiles.pick(owner, files);
+});
+
 // A photo pasted into a group's composer is attached, not its file name typed.
 document.addEventListener("paste", (ev) => {
   const group = (ev.target as Element | null)?.matches?.(".group-text") ? team.mayAttach() : undefined;
@@ -4211,7 +4311,7 @@ document.addEventListener("paste", (ev) => {
 });
 
 document.addEventListener("dragover", (ev) => {
-  if (groupDrop(ev, false)) return;
+  if (groupDrop(ev, false) || chatUploadDrop(ev, false)) return;
   const kind = dragKind(ev.dataTransfer);
   if (!kind) return;
   const where = dropTarget(ev.target);
@@ -4245,7 +4345,7 @@ function markDrop(el: HTMLElement | undefined): void {
 
 document.addEventListener("drop", (ev) => {
   markDrop(undefined);
-  if (groupDrop(ev, true)) return;
+  if (groupDrop(ev, true) || chatUploadDrop(ev, true)) return;
   const kind = dragKind(ev.dataTransfer);
   if (!kind) return;
   const where = dropTarget(ev.target);
@@ -4275,24 +4375,30 @@ document.addEventListener("drop", (ev) => {
     return;
   }
   ev.preventDefault();
+  // On an agent's chat whose agent works on another machine than the files are on, they are
+  // attached, sent there first: their paths here would name nothing there.
+  const owner = dropOwner(where, ev.target);
+  const away = owner !== undefined && state.scopes.includes("terminal") ? chatNode(state, owner) : undefined;
   if (kind === "row") {
-    land(where, dropText(ev.dataTransfer!.getData(PATH_TYPE)));
+    const path = ev.dataTransfer!.getData(PATH_TYPE);
+    const from = shownExplorer()?.node;
+    if (owner !== undefined && away !== undefined && from !== undefined && from !== away) chatFiles.paths(owner, from, [path]);
+    else land(where, dropText(path));
     return;
   }
+  const here = state.client?.node;
   const field = where === "field" ? (ev.target as HTMLInputElement) : undefined;
+  const put = (paths: string[]) => {
+    if (owner !== undefined && away !== undefined && here !== undefined && here !== away) chatFiles.paths(owner, here, paths);
+    else land(where, dropTexts(paths), field);
+  };
   if (kind === "uri") {
-    dropped.hidden().then(
-      (paths) => land(where, dropTexts(paths), field),
-      (e: unknown) => console.warn(`the dropped files did not land: ${e instanceof Error ? e.message : String(e)}`),
-    );
+    dropped.hidden().then(put, (e: unknown) => console.warn(`the dropped files did not land: ${e instanceof Error ? e.message : String(e)}`));
     return;
   }
   const files = Array.from(ev.dataTransfer!.files);
   if (files.length === 0) return;
-  dropped.paths(files).then(
-    (paths) => land(where, dropTexts(paths), field),
-    (e: unknown) => console.warn(`the dropped files did not land: ${e instanceof Error ? e.message : String(e)}`),
-  );
+  dropped.paths(files).then(put, (e: unknown) => console.warn(`the dropped files did not land: ${e instanceof Error ? e.message : String(e)}`));
 });
 
 /**
@@ -4438,6 +4544,7 @@ document.addEventListener("click", (ev) => {
   if (!target || (target as HTMLButtonElement).disabled) return;
   // Group chats' and teammates' own, and the share form's folder picker; then Lead and its list; then a Messages pane's.
   if (team.click(target) || lead.click(target) || talks.click(target) || track.click(target) || notes.click(target) || listen.click(target) || ports.click(target)) return;
+  if (chatFilesClick(target)) return;
   switch (target.dataset["action"]) {
     case "window-latest":
       if (target.dataset["session"]) void latest(target.dataset["session"]);
@@ -5146,7 +5253,9 @@ document.addEventListener("submit", (ev) => {
   if (form.classList.contains("composer-form")) {
     ev.preventDefault();
     const input = form.querySelector<HTMLTextAreaElement>(".composer-text");
-    if (input && !input.disabled && input.value.trim()) {
+    if (input && !input.disabled && (input.value.trim() || chatFiles.has(CHAT))) {
+      // with files attached it goes once they are on the chat's machine, and the field empties then
+      if (chatFiles.submit(CHAT, input.value)) return;
       const text = input.value;
       input.value = "";
       fitField(input);
@@ -5159,7 +5268,8 @@ document.addEventListener("submit", (ev) => {
   const session = form.dataset["session"];
   const input = form.querySelector<HTMLTextAreaElement>(".send-text");
   // The box empties once the send is taken (`send`): a send that fails leaves the text to send again.
-  if (session && input && !input.disabled) void send(session, input.value);
+  // With files attached it goes once they are on the session's machine.
+  if (session && input && !input.disabled && !chatFiles.submit(session, input.value)) void send(session, input.value);
 });
 
 // In New terminal's field, the arrow keys move along the places and Enter starts the shell in the one they are on.
@@ -5217,6 +5327,13 @@ document.addEventListener("input", (ev) => {
 
 document.addEventListener("change", (ev) => {
   if (team.change(ev.target as HTMLElement) || lead.change(ev.target as HTMLElement)) return;
+  const picker = ev.target as HTMLInputElement | null;
+  if (picker?.classList?.contains("chat-pick")) {
+    const owner = composerOwner(picker.closest("form"));
+    if (owner !== undefined && picker.files) chatFiles.pick(owner, Array.from(picker.files));
+    picker.value = "";
+    return;
+  }
   const askForm = (ev.target as HTMLElement | null)?.closest<HTMLFormElement>("form.ask-form");
   if (askForm) refreshAskForm(askForm, state);
   // one session on a shared computer has no length to pick

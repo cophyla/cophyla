@@ -100,6 +100,9 @@ import { createTrackStrip, createTrackToggle, updateTrackStrip, updateTrackToggl
 import type { TrackUi } from "./trackview.ts";
 import { createPorts, updatePorts } from "./portview.ts";
 import type { PortsUi } from "./portmodel.ts";
+import { CHAT } from "./chatfiles.ts";
+import { createChatAttach, renderChatAttach, renderChatFiles } from "./chatfilesview.ts";
+import type { ChatFilesUi } from "./chatfiles.ts";
 import type { PaneMode } from "./model.ts";
 import { canLead } from "./model.ts";
 import type { StatusMachine, StatusMeter, StatusPhone, ViewerRow } from "./model.ts";
@@ -131,6 +134,8 @@ export interface UiState {
   group?: string;
   /** Group chats' and teammates' forms and requests (teamview.ts). */
   team: TeamUi;
+  /** The files attached in each agent's chat's composer, and the message waiting for them (chatfiles.ts). */
+  chatFiles: ChatFilesUi;
   /** Lead's list, open under a speaker's Lead: the session's, or the chat's (leadview.ts). */
   lead?: LeadPop;
   /** What the user chose a session's pane to show; its terminal, when it runs in one, until they choose (`paneMode`). */
@@ -4783,7 +4788,7 @@ function renderComposer(root: HTMLElement, state: ViewState, ui: UiState): void 
     context.title = "Context: what the chat's session is told, and how full its context is";
     context.setAttribute("aria-label", context.title);
     context.hidden = true;
-    form.append(context, quick, field, talk, button);
+    form.append(context, quick, ...createChatAttach(), field, talk, button);
     root.append(form);
   }
   const context = form.querySelector<HTMLButtonElement>(".context-open")!;
@@ -4807,6 +4812,16 @@ function renderComposer(root: HTMLElement, state: ViewState, ui: UiState): void 
   quick.setAttribute("aria-pressed", state.quick ? "true" : "false");
   renderTalk(form.querySelector<HTMLButtonElement>(".talk")!, state, ui, canChat);
   renderSend(root, state, ui);
+  // The files attached in the composer that shows, over it; its field waits while its message does.
+  const send = root.querySelector<HTMLFormElement>("form.send")!;
+  const owner = !send.hidden ? send.dataset["session"] : !form.hidden && !root.hidden ? CHAT : undefined;
+  renderChatAttach(form, state, CHAT, canChat);
+  renderChatAttach(send, state, send.dataset["session"], !send.querySelector<HTMLTextAreaElement>(".send-text")!.disabled);
+  renderChatFiles(root, state, ui.chatFiles, owner, send);
+  for (const [f, who] of [[input, CHAT], [send.querySelector<HTMLTextAreaElement>(".send-text")!, send.dataset["session"]]] as const) {
+    const l = who !== undefined ? ui.chatFiles.get(who) : undefined;
+    f.readOnly = l?.waiting !== undefined || l?.sending === true;
+  }
   renderVoice(root, state);
   const errors = state.errors.slice(-1)[0];
   let err = root.querySelector<HTMLElement>(".composer-error");
@@ -4926,7 +4941,7 @@ function renderSend(root: HTMLElement, state: ViewState, ui: UiState): void {
     const button = el("button", "send-button", "Send");
     button.type = "submit";
     // Held, what the user says is typed into the session's field, to send when they are ready.
-    form.append(messageField("send-text", "Message this session"), talkButton(), button);
+    form.append(...createChatAttach(), messageField("send-text", "Message this session"), talkButton(), button);
     root.prepend(form);
   }
   // Where a dialog the session's terminal shows is drawn for the user to answer (`syncDialog` in the view).

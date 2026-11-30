@@ -402,6 +402,7 @@ export const requestFilters = {
   "teams.end": { names: "global" },
   // a transfer reaches any path of the machines it joins, as a shell there does
   "transfer.start": { names: "global" },
+  "transfer.upload": { names: "global" },
   "transfer.cancel": { names: "global" },
   "transfer.retry": { names: "global" },
   "transfer.dismiss": { names: "global" },

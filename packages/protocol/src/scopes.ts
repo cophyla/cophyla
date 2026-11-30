@@ -199,6 +199,7 @@ export const requestScopes = {
   "teams.leave": "controllers",
   "teams.end": "controllers",
   "transfer.start": "terminal",
+  "transfer.upload": "terminal",
   "transfer.cancel": "terminal",
   "transfer.retry": "terminal",
   "transfer.dismiss": "terminal",

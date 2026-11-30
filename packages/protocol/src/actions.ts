@@ -300,6 +300,8 @@ export const actions = {
   // agent's `send_file` is also `transfer.send`, which a built-in rule asks about unless the
   // agent runs without prompts.
   "transfer.start": { risk: "write" },
+  // the bytes of a file the user attaches from a phone or a browser, kept on the machine the app is connected to for a transfer to send on
+  "transfer.upload": { risk: "write" },
   "transfer.cancel": { risk: "write" },
   "transfer.retry": { risk: "write" },
   "transfer.dismiss": { risk: "write" },

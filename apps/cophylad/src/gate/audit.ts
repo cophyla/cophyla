@@ -23,6 +23,8 @@ export interface AuditOpen {
 }
 
 const SUMMARY_CHARS = 200;
+/** The uploads a piece at a time, each piece after the first naming the upload it goes on. */
+const UPLOADS = new Set(["transfer.upload", "group.upload"]);
 /** Credential-shaped keys; `username` and `credential` are a TURN server's. */
 const REDACTED_KEYS = new Set(["token", "password", "secret", "authorization", "apikey", "api_key", "pin", "otp", "passphrase", "usercode", "devicecode", "username", "credential"]);
 /** The query parameters of a URL that carry a secret: an invite link's code and passphrase, a login page's code. */
@@ -75,10 +77,13 @@ export function describeResult(result: unknown, cap: number): AuditResult {
  * Whether clients are told of an entry. A read's is kept, not streamed: every client's own
  * loading would otherwise be told to every other. So is the brain's own bookkeeping, what a
  * built-in rule allowed it (a reply, an ask, a model call, a thread, a task, an annotation,
- * a memory): what it made shows as itself, and the call behind it is no one's news.
+ * a memory): what it made shows as itself, and the call behind it is no one's news. An upload
+ * a piece at a time (`transfer.upload`, `group.upload`) is told by its first piece alone: a big
+ * file's hundreds of pieces would bury the chat.
  */
 export function toldToClients(entry: AuditEntry): boolean {
   if (actionDefinition(entry.action)?.risk === "read") return false;
+  if (UPLOADS.has(entry.action) && (entry.outcome === undefined || entry.outcome === "ok") && typeof (entry.args as { upload?: unknown } | null)?.upload === "string") return false;
   return !(entry.principal.kind === "brain" && entry.decision === "allow" && BUILTIN_RULES[ruleKey("brain", entry.action)] === "allow");
 }
 

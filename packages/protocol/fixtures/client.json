@@ -690,6 +690,7 @@
       ],
       "results": [{ "transfer": { "id": "xfr_01ARZ3NDEKTSV4RRFFQ69G5FX1", "from": { "node": "node_01ARZ3NDEKTSV4RRFFQ69G5FAW", "path": "C:\\Users\\me\\build.zip" }, "to": { "node": "node_01ARZ3NDEKTSV4RRFFQ69G5FAV", "dir": "/home/me/Downloads" }, "kind": "file", "name": "build.zip", "total": 50331648, "bytes": 12582912, "state": "running", "via": "relay", "rate": 4194304, "by": { "kind": "user" }, "startedAt": 1758196700000 } }, { "confirm": { "bytes": 3435973837, "relayHops": ["node_01ARZ3NDEKTSV4RRFFQ69G5FAW"] } }]
     },
+    "transfer.upload": { "params": [{ "name": "IMG_2041.HEIC", "size": 3145728, "at": 0, "data": "iVBORw0KGgo=" }, { "upload": "upl_01ARZ3NDEKTSV4RRFFQ69G5XP2", "name": "IMG_2041.HEIC", "size": 3145728, "at": 1572864, "data": "iVBORw0KGgo=" }], "results": [{ "upload": "upl_01ARZ3NDEKTSV4RRFFQ69G5XP2", "received": 1572864 }, { "upload": "upl_01ARZ3NDEKTSV4RRFFQ69G5XP2", "received": 3145728, "node": "node_01ARZ3NDEKTSV4RRFFQ69G5FAV", "path": "C:\\Users\\me\\.cophyla\\data\\uploads\\upl_01ARZ3NDEKTSV4RRFFQ69G5XP2\\IMG_2041.HEIC" }] },
     "transfer.cancel": { "params": [{ "id": "xfr_01ARZ3NDEKTSV4RRFFQ69G5FX1" }], "results": [{}] },
     "transfer.retry": { "params": [{ "id": "xfr_01ARZ3NDEKTSV4RRFFQ69G5FX1" }], "results": [{}] },
     "transfer.dismiss": { "params": [{ "id": "xfr_01ARZ3NDEKTSV4RRFFQ69G5FX1" }], "results": [{}] },

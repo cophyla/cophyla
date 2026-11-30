@@ -374,4 +374,23 @@ describe("what clients are told", () => {
     const told = [...new Set(h.auditEntries.filter(toldToClients).map((e) => `${e.principal.kind}:${e.action}`))];
     expect(told).toEqual(["brain:session.focus", "brain:memory.write", "user:task.create"]);
   });
+
+  test("an upload is told by its first piece; a later piece stays in the table unless it failed", async () => {
+    const h = harness("");
+    await h.gate.run({ principal: user, action: "transfer.upload", target: "IMG_2041.jpg", args: { name: "IMG_2041.jpg", size: 9, at: 0, data: "3 base64 characters" } }, () => ({}));
+    await h.gate.run({ principal: user, action: "transfer.upload", target: "IMG_2041.jpg", args: { upload: "upl_1", name: "IMG_2041.jpg", size: 9, at: 3, data: "3 base64 characters" } }, () => ({}));
+    await h.gate.run({ principal: user, action: "group.upload", target: "grp_1", args: { group: "grp_1", upload: "upl_2", name: "a.pdf", size: 9, at: 3, data: "x" } }, () => ({}));
+    await expect(
+      h.gate.run({ principal: user, action: "transfer.upload", target: "IMG_2041.jpg", args: { upload: "upl_1", name: "IMG_2041.jpg", size: 9, at: 1, data: "x" } }, () => {
+        throw new Error("the upload has 6 bytes");
+      }),
+    ).rejects.toThrow();
+    const told = h.auditEntries.filter((e) => e.outcome !== undefined && toldToClients(e)).map((e) => [e.action, (e.args as { upload?: string }).upload ?? "first", e.outcome]);
+    expect(told).toEqual([
+      ["transfer.upload", "first", "ok"],
+      ["transfer.upload", "upl_1", "error"],
+    ]);
+    // the table keeps every piece
+    expect(h.auditEntries.filter((e) => e.action.endsWith(".upload") && e.outcome !== undefined).length).toBe(4);
+  });
 });

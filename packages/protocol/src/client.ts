@@ -267,6 +267,9 @@ export type GroupCandidate = z.infer<typeof GroupCandidate>;
 /** The most bytes one file an app uploads to post holds. */
 export const GROUP_UPLOAD_MAX_BYTES = 1024 ** 3;
 
+/** The most bytes one file an app uploads to attach to a message for an agent holds (`transfer.upload`). */
+export const TRANSFER_UPLOAD_MAX_BYTES = 1024 ** 3;
+
 /**
  * A photo or a file a post carries, as the app names it: bytes it uploaded (`group.upload`),
  * or a file or a folder on one of the user's machines, by its path there (one the desktop app
@@ -1634,6 +1637,25 @@ export const clientRequests = {
       peer: PeerSource.optional(),
     }),
     result: z.object({ transfer: Transfer.optional(), confirm: TransferConfirm.optional() }),
+  },
+  /**
+   * Bytes of a file the user attaches to a message for an agent from the device the app runs on
+   * (a phone's, a browser's), a piece at a time, to the machine the app is connected to: the
+   * first piece, without `upload`, starts one of `size` bytes named `name`; each next carries its
+   * id and goes on at `at`, which must be what came so far. The answer to the last says where the
+   * file is now, `path` on `node`: what `transfer.start` sends on to the agent's machine. One that
+   * stops short goes an hour after its last piece; one that came whole is kept a day. Answered by
+   * the machine the app is connected to, never forwarded.
+   */
+  "transfer.upload": {
+    params: z.object({
+      upload: UploadId.optional(),
+      name: z.string().min(1).max(255),
+      size: z.number().int().positive().max(TRANSFER_UPLOAD_MAX_BYTES),
+      at: z.number().int().nonnegative(),
+      data: z.string().min(1).max(FILE_PIECE_BASE64),
+    }),
+    result: z.object({ upload: UploadId, received: z.number().int().nonnegative(), node: NodeId.optional(), path: z.string().optional() }),
   },
   /** Stops a transfer and deletes what came of it. */
   "transfer.cancel": { params: z.object({ id: TransferId }), result: Empty },

@@ -129,6 +129,7 @@ import { Teams } from "./teams/index.ts";
 import { teamMethods } from "./teams/methods.ts";
 import { Transfers } from "./transfers/index.ts";
 import { transferMethods } from "./transfers/methods.ts";
+import { Uploads } from "./transfers/uploads.ts";
 import { Tracker } from "./tracker/index.ts";
 import { ClaudeJudge } from "./tracker/judge.ts";
 import { trackerMethods } from "./tracker/methods.ts";
@@ -1804,6 +1805,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
   };
   // Group chats: posts by the user's agents, the user, and teammates and theirs; kept by the primary.
   const groupMedia = new GroupMedia(p.data, log.child("groups"));
+  // Files the user attaches to a message for an agent from a phone or a browser, kept here for a transfer to send on.
+  const uploads = new Uploads(p.data, log.child("uploads"));
   const groupsLive: Groups = new Groups({
     store,
     bus,
@@ -1846,6 +1849,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
   });
   groupMedia.init();
   groupsLive.start();
+  uploads.start();
   // A machine's platform as paths there are compared: this one's own, another's from its row.
   const platformOf = (n: string): string => {
     if (n === identity.id) return process.platform;
@@ -2144,7 +2148,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     ...teammateMethods({ teammates: () => (routesHere() ? teammatesLive : undefined) }),
     ...teamMethods({ teams: () => (routesHere() ? teamsRun : undefined) }),
     ...terminalMethods({ ...(terminalRows && terminalStreams ? { rows: terminalRows, streams: terminalStreams } : {}), files, folders }),
-    ...transferMethods({ transfers: () => transfers, nodeId: identity.id, ...(revealer ? { revealer } : {}) }),
+    ...transferMethods({ transfers: () => transfers, uploads, nodeId: identity.id, ...(revealer ? { revealer } : {}) }),
     ...trackerMethods({ tracker: () => (routesHere() ? trackerLive : undefined) }),
     ...notesMethods({ notes: () => (routesHere() ? notesLive : undefined) }),
     ...webTabsMethods({ tabs: webTabs }),
@@ -2577,6 +2581,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       teamsRun.stop();
       teammatesLive.stop();
       groupsLive.stop();
+      uploads.stop();
       reportsLive.stop();
       leadersLive.stop();
       trackerLive.stop();

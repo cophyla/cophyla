@@ -3100,6 +3100,175 @@ button:disabled {
   color: var(--ink);
 }
 
+/* Files for an agent's message: the paperclip beside its field, and over the composer a strip
+   of what is attached, each with where it stands (uploading, on its way to the agent's machine,
+   there), and a line while the message waits for them (chatfiles.ts). */
+.chat-attach {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chat-attach[hidden] {
+  display: none;
+}
+
+.chat-attach:hover:enabled {
+  border-color: var(--muted);
+  color: var(--ink);
+}
+
+.chat-attach:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-attach-mark,
+.chat-file-mark {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  -webkit-mask: var(--mark) center / contain no-repeat;
+  mask: var(--mark) center / contain no-repeat;
+}
+
+.chat-attach-mark {
+  --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M10.6 4.3l-5 5a1.4 1.4 0 0 0 2 2l5.4-5.4a2.6 2.6 0 0 0-3.7-3.7L3.9 7.6a3.8 3.8 0 0 0 5.4 5.4l4-4'/%3E%3C/svg%3E");
+}
+
+.chat-file-mark {
+  color: var(--muted);
+  --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.3' d='M3.5 1.6h6l3 3v9.8h-9z M9.5 1.6v3h3'/%3E%3C/svg%3E");
+}
+
+.chat-files {
+  max-width: 960px;
+  margin: 10px auto 0;
+  padding: 0 20px;
+}
+
+.chat-files[hidden] {
+  display: none;
+}
+
+.chat-files-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--raised);
+  font-size: 12.5px;
+}
+
+.chat-file[data-state="there"] .chat-file-mark {
+  color: var(--cophyla);
+}
+
+.chat-file[data-state="error"] {
+  border-color: var(--rust);
+}
+
+.chat-file-name {
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-file-words {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.chat-file[data-state="error"] .chat-file-words {
+  color: var(--rust);
+  white-space: normal;
+}
+
+.chat-file-relay {
+  padding: 1px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chat-file-relay[hidden] {
+  display: none;
+}
+
+.chat-file-x {
+  padding: 0 6px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.chat-file-x:hover {
+  color: var(--ink);
+}
+
+.chat-files-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.chat-files-note[hidden],
+.chat-files-cancel[hidden] {
+  display: none;
+}
+
+.chat-files-cancel {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--cophyla-ink);
+  font-size: 12.5px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+@media (max-width: 640px) {
+  .chat-file-name {
+    max-width: 150px;
+  }
+
+  .chat-file-words {
+    white-space: normal;
+  }
+}
+
 .talk[aria-pressed="true"] {
   border-color: var(--cophyla);
   background: var(--cophyla-wash);
