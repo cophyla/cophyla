@@ -644,8 +644,13 @@ export const NodesConfig = z.object({
   reconnect_ms: z.number().int().positive().default(2000),
   reconnect_max_ms: z.number().int().positive().default(30000),
   hello_timeout_ms: z.number().int().positive().default(5000),
-  /** How long a secondary that lost its link holds its own clients' hellos for the link to come back, before it serves them alone. */
-  relink_grace_ms: z.number().int().nonnegative().default(8000),
+  /**
+   * How long a secondary that lost its link holds its own clients' hellos for the link to come
+   * back, before it serves them alone. A laptop's wake takes its network a few seconds to come
+   * back; under this, its app showed the machine alone and then the primary again, two loads.
+   * The desktop shell waits 20 s for a hello's answer, longer than this.
+   */
+  relink_grace_ms: z.number().int().nonnegative().default(15000),
   /** Link through the server's relay when the primary is on another network, and let the server's registry arbitrate the role; needs a signed-in account whose plan has the relay. */
   relay: z.boolean().default(true),
   /** Milliseconds between a primary's lease renewals on the server's registry. */
@@ -1123,7 +1128,7 @@ claim_wait_ms = 3000           # a starting primary listens this long for a live
 reconnect_ms = 2000
 reconnect_max_ms = 30000
 hello_timeout_ms = 5000
-relink_grace_ms = 8000         # a secondary that lost its link holds its own app this long for it
+relink_grace_ms = 15000        # a secondary that lost its link holds its own app this long for it
 relay = true                   # reach a primary on another network through the server's relay (signed in, a plan with it)
 registry_heartbeat_ms = 15000  # a primary renews its lease on the server's registry this often
 account_join = true            # signed in, join the account's machines on its own, and let them in here

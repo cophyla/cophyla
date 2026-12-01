@@ -83,6 +83,16 @@ export const HOLD_MAX_BYTES = 4 * 1024 * 1024;
 export const HOLD_MAX_FRAMES = 5000;
 /** The code a held client's open socket is closed with when it is let go. */
 export const CLOSE_HOLD_ENDED = 4411;
+/** The code a client's socket is closed with for it to connect again at once: the node's role changed, or the link it was relayed on went. */
+export const CLOSE_ROLE_CHANGED = 4409;
+/**
+ * How long a desktop app told to connect again (`CLOSE_ROLE_CHANGED`) still counts as attached
+ * while it has not: the shell is back within seconds, its hello held meanwhile for the link to
+ * the primary. A secondary whose link dropped on a Mac's wake closed its app that way, found
+ * no app attached in the gap, applied a staged update and started a launcher beside the one
+ * the app started: two shells, a restart the user saw on every wake.
+ */
+export const DESKTOP_RECONNECT_MS = 30_000;
 /** Not kept for a held client: speech and the words heard are nothing late. */
 const NOT_HELD: ReadonlySet<string> = new Set(["voice.audio", "voice.partial"]);
 /** What a held client's socket says it has queued: more than any stream sends into. */
@@ -176,9 +186,21 @@ function remember(map: Map<string, string>, id: string, line: string): void {
   if (map.size > SENT_CAP) map.delete(map.keys().next().value!);
 }
 
+/** The desktop app's shell on this machine: its `ui` client on the loopback listener, or relayed to the primary from it. */
+function isDesktop(e: Registered): boolean {
+  return (e.listener === "loopback" || e.loopback === true) && e.client.kind === "ui" && e.client.name === DESKTOP_NAME;
+}
+
 export class ClientRegistry {
   private entries = new Map<string, Registered>();
   private holds?: HoldDeps;
+  private now: () => number;
+  /** Until when a desktop app told to connect again counts as attached; none once one is back, or none was told. */
+  private desktopDue?: number;
+
+  constructor(opts: { now?: () => number } = {}) {
+    this.now = opts.now ?? Date.now;
+  }
   /** Connections whose client was let go while away: their close has nothing left to end. */
   private ended = new WeakSet<object>();
   /** Each live session's row as last told to everyone, to tell a change of what it is doing from one of its counters. */
@@ -193,7 +215,10 @@ export class ClientRegistry {
   add(client: Client, socket: ClientSocket, listener: ListenerKind, owner?: object, opts: { loopback?: boolean } = {}): void {
     const was = this.entries.get(client.id);
     if (was?.hold?.timer) clearTimeout(was.hold.timer);
-    this.entries.set(client.id, { client, socket, listener, watching: new Set(), ...(owner ? { owner } : {}), ...(opts.loopback ? { loopback: true as const } : {}) });
+    const entry: Registered = { client, socket, listener, watching: new Set(), ...(owner ? { owner } : {}), ...(opts.loopback ? { loopback: true as const } : {}) };
+    this.entries.set(client.id, entry);
+    // back: a later quit is a quit
+    if (isDesktop(entry)) this.desktopDue = undefined;
   }
 
   /** Clients may be held for their return from now on; without this, every close ends one. */
@@ -387,10 +412,12 @@ export class ClientRegistry {
     if (entry) entry.watching = new Set(sessions);
   }
 
-  remove(id: string): void {
+  /** A client goes; `code`, what its socket was closed with, says whether it was told to connect again. */
+  remove(id: string, code?: number): void {
     const entry = this.entries.get(id);
     if (entry?.hold?.timer) clearTimeout(entry.hold.timer);
     this.entries.delete(id);
+    if (entry && code === CLOSE_ROLE_CHANGED && isDesktop(entry)) this.desktopDue = this.now() + DESKTOP_RECONNECT_MS;
   }
 
   get(id: string): Registered | undefined {
@@ -406,11 +433,12 @@ export class ClientRegistry {
    * A desktop app on this machine is attached: the shell's `ui` client on the loopback listener,
    * here or, on a secondary, relayed to the primary. One relayed was missed, and a secondary
    * stopping for an update started a launcher beside the one its desktop app starts: each update
-   * of a Mac on the relay left one more shell, three after two updates.
+   * of a Mac on the relay left one more shell, three after two updates. One this node told to
+   * connect again counts until it is back, `DESKTOP_RECONNECT_MS` at most: an app that quit does not.
    */
   desktopAttached(): boolean {
-    for (const e of this.entries.values()) if ((e.listener === "loopback" || e.loopback) && e.client.kind === "ui" && e.client.name === DESKTOP_NAME) return true;
-    return false;
+    for (const e of this.entries.values()) if (isDesktop(e)) return true;
+    return this.desktopDue !== undefined && this.now() < this.desktopDue;
   }
 
   /** The clients that authenticated here with a phone's grant, on the LAN listener or a relay tunnel of this node. */
@@ -536,7 +564,7 @@ export class ClientRegistry {
     for (const entry of [...this.entries.values()]) {
       if (listener && entry.listener !== listener) continue;
       entry.socket.close(code, reason);
-      this.remove(entry.client.id);
+      this.remove(entry.client.id, code);
     }
   }
 
@@ -546,7 +574,7 @@ export class ClientRegistry {
     for (const entry of [...this.entries.values()]) {
       if (!listeners.includes(entry.listener)) continue;
       entry.socket.close(code, reason);
-      this.remove(entry.client.id);
+      this.remove(entry.client.id, code);
       n++;
     }
     return n;

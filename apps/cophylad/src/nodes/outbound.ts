@@ -400,8 +400,12 @@ export class Outbound {
     return { sock: raw, rpc, ...(link ? { link } : {}) };
   }
 
-  /** The whole handshake against a target; on success this node is linked until the socket goes. */
-  async connect(target: LinkTarget): Promise<Linked> {
+  /**
+   * The whole handshake against a target; on success this node is linked until the socket goes.
+   * `claim` is asked once the target answered as the primary, before the join: false lets this
+   * way go (another of the seeker's round got there first), since a second join would replace the first link.
+   */
+  async connect(target: LinkTarget, claim: () => boolean = () => true): Promise<Linked> {
     if (this.peer) throw new RpcError("conflict", "already linked");
     const endpoint = targetLabel(target);
     const m = this.membership();
@@ -413,6 +417,7 @@ export class Outbound {
       // an older primary would take the door for the whole node: a door links to none
       const door = this.deps.asDoor?.() === true;
       if (door && a.door !== true) throw new RpcError("unsupported", "the primary is older than the sign-in door: update it");
+      if (this.peer || !claim()) throw new RpcError("conflict", "another way reached the primary first");
       const self: Node = { ...this.deps.self(), via: target.kind };
       const rank = this.deps.rank();
       const joined = await sock.rpc.request(

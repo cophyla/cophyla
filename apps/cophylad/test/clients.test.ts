@@ -7,7 +7,7 @@
 import { describe, expect, test } from "bun:test";
 import { FULL, SESSIONS } from "@cophyla/protocol";
 import type { Access, Client, MetricsSample, Scope, Session, SessionEvent } from "@cophyla/protocol";
-import { ClientRegistry } from "../src/api/clients.ts";
+import { ClientRegistry, CLOSE_ROLE_CHANGED, DESKTOP_RECONNECT_MS } from "../src/api/clients.ts";
 import type { ListenerKind } from "../src/api/clients.ts";
 
 const SESSION = "sess_01ARZ3NDEKTSV4RRFFQ69G5FB1";
@@ -159,6 +159,33 @@ describe("client registry: the desktop app", () => {
     expect(registry.desktopAttached()).toBe(false);
     registry.add({ id: "cli_up", kind: "ui", name: "desktop", scopes: [], via: "direct", audio: { in: false, out: false }, connectedAt: 1 }, { send: () => {}, close: () => {} }, "relayed", undefined, { loopback: true });
     expect(registry.desktopAttached()).toBe(true);
+  });
+
+  test("one this node told to connect again counts as attached until it is back, for 30 s at most; one that quit does not", () => {
+    // A Mac's wake dropped its secondary's link: the relayed app was closed to connect again, and
+    // in the gap a staged update found no app attached and started a launcher beside the app's.
+    let now = 1_000;
+    const registry = new ClientRegistry({ now: () => now });
+    const ui = (id: string, name: string, listener: ListenerKind, loopback = false) =>
+      registry.add({ id, kind: "ui", name, scopes: [], via: "direct", audio: { in: false, out: false }, connectedAt: 1 }, { send: () => {}, close: () => {} }, listener, undefined, loopback ? { loopback: true } : {});
+    ui("cli_up", "desktop", "relayed", true);
+    registry.remove("cli_up", CLOSE_ROLE_CHANGED);
+    expect(registry.desktopAttached()).toBe(true);
+    now += DESKTOP_RECONNECT_MS - 1;
+    expect(registry.desktopAttached()).toBe(true);
+    now += 1;
+    expect(registry.desktopAttached()).toBe(false);
+    // a role change closes it the same way; back, and then quit, it is gone at once
+    ui("cli_a", "desktop", "loopback");
+    expect(registry.closeOn(CLOSE_ROLE_CHANGED, "linked to the primary", ["loopback"])).toBe(1);
+    expect(registry.desktopAttached()).toBe(true);
+    ui("cli_b", "desktop", "loopback");
+    registry.remove("cli_b", 1006);
+    expect(registry.desktopAttached()).toBe(false);
+    // a browser's ui told to connect again is no desktop app
+    ui("cli_web", "browser", "loopback");
+    registry.remove("cli_web", CLOSE_ROLE_CHANGED);
+    expect(registry.desktopAttached()).toBe(false);
   });
 });
 

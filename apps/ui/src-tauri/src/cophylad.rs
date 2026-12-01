@@ -48,7 +48,10 @@ const HELLO_ID: &str = "hello";
 /// Requests the shell makes for itself carry this prefix; their answers are not forwarded to the host page.
 const SHELL_ID_PREFIX: &str = "shell:";
 pub const APPLY_ID: &str = "shell:apply";
-const HELLO_DEADLINE: Duration = Duration::from_secs(5);
+/// How long a hello's answer may take. Longer than a secondary holds its own app's hello while
+/// its link to the primary comes back (`[nodes] relink_grace_ms`, 15 s): a shell that gave up
+/// sooner came back to find the wait over, and showed the machine alone, then the primary again.
+const HELLO_DEADLINE: Duration = Duration::from_secs(20);
 const CONNECT_DEADLINE: Duration = Duration::from_secs(5);
 const PING_EVERY: Duration = Duration::from_secs(30);
 const APPLY_RETRY: Duration = Duration::from_secs(60);
@@ -789,7 +792,7 @@ pub(crate) async fn attempt<S: Shell + ?Sized>(shell: &S, link: &Link, url: &str
     tokio::pin!(deadline);
     let result = loop {
         tokio::select! {
-            _ = &mut deadline => return Attempt::Refused("no answer to hello within 5 s".into()),
+            _ = &mut deadline => return Attempt::Refused(format!("no answer to hello within {} s", HELLO_DEADLINE.as_secs())),
             msg = ws.next() => match msg {
                 Some(Ok(Message::Text(text))) => {
                     let v: Value = match serde_json::from_str(&text) { Ok(v) => v, Err(_) => continue };

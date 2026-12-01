@@ -203,7 +203,7 @@ describe("config", () => {
       reconnect_ms: 2000,
       reconnect_max_ms: 30000,
       hello_timeout_ms: 5000,
-      relink_grace_ms: 8000,
+      relink_grace_ms: 15000,
       relay: true,
       registry_heartbeat_ms: 15000,
       account_join: true,

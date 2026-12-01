@@ -178,7 +178,7 @@ export class GuestMember {
     });
     this.seeker = new Seeker({
       candidates: () => this.candidates(),
-      connect: (target) => this.outbound.connect(target),
+      connect: (target, claim) => this.outbound.connect(target, claim),
       active: () => this.stateValue === "seeking" && !this.stopped,
       reconnectMs: deps.config.nodes.reconnect_ms,
       reconnectMaxMs: deps.config.nodes.reconnect_max_ms,

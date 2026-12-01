@@ -87,6 +87,31 @@ describe("relayed clients", () => {
     await waitFor(() => !secondary!.clients.desktopAttached());
   });
 
+  test("the desktop app closed with the link to the primary is still attached while it connects again: a staged update does not stop the daemon in the gap", async () => {
+    // A Mac's wake: the secondary's link dropped, its relayed app was closed to connect again,
+    // and in that gap the automatic apply found no app, stopped the daemon and started a launcher
+    // beside the one the app started.
+    primary = await startPrimary({ heartbeatMs: 1000 });
+    secondary = await startSecondary(primary, { heartbeatMs: 1000 });
+    await linked(secondary);
+    const c = await TestClient.connect(secondary.api.url);
+    clients.push(c);
+    await c.hello(secondary.token, { name: "desktop" });
+    await waitFor(() => secondary!.clients.desktopAttached());
+    await stopAll(primary.d);
+    primary = undefined;
+    expect((await c.closed).code).toBe(4409);
+    await waitFor(() => !secondary!.nodes.linked());
+    expect(secondary.clients.list().some((cl) => cl.kind === "ui")).toBe(false);
+    expect(secondary.clients.desktopAttached()).toBe(true);
+    // a phone's app or a browser's on the same socket kind would not hold it: only the shell is told apart
+    const web = await TestClient.connect(secondary.api.url);
+    clients.push(web);
+    await web.hello(secondary.token, { name: "a browser" });
+    web.close();
+    expect(secondary.clients.desktopAttached()).toBe(true);
+  }, 30_000);
+
   test("a relayed client hears its hello's answer first, then the primary's welcome", async () => {
     // The desktop shell drops whatever comes before its hello's answer: the primary's welcome,
     // which comes down the link ahead of the answer, must reach the client after it.

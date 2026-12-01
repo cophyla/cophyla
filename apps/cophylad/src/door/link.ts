@@ -167,8 +167,8 @@ export class DoorLink {
     });
     this.seeker = new Seeker({
       candidates: () => this.candidates(),
-      connect: (target) =>
-        this.outbound.connect(target).catch((e: unknown) => {
+      connect: (target, claim) =>
+        this.outbound.connect(target, claim).catch((e: unknown) => {
           const theirs = refusedProtocol(e);
           if (theirs !== undefined) deps.onProtocol?.(theirs);
           throw e;

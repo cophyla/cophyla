@@ -610,7 +610,8 @@ export class Update {
       this.scheduleApply();
     }
     if (this.platform && (this.platform.staged() || this.isStale())) {
-      if (this.deps.uiConnected()) {
+      // a desktop app this node just told to connect again is attached all the same: its gap is no moment to stop in
+      if (this.deps.uiConnected() || this.deps.desktopAttached?.() === true) {
         this.log.info("staged platform waits: a desktop app is attached; apply from the tray or at the next start", { staged: this.platform.staged(), stale: this.isStale() });
         this.scheduleApply();
         return;

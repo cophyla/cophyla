@@ -171,6 +171,43 @@ describe("a node link through the server relay", () => {
     expect(primary.d.nodes.linkedNodes()).toContain(secondary.identity.id);
   }, 40_000);
 
+  test("away from home, a link that drops comes back through the relay in seconds though the home address answers nothing, and the desktop app comes straight back to the primary", async () => {
+    // A Mac's wake, away from home: each LAN address took its whole hello timeout before the
+    // relay was tried, the link came back 20 s later, and meanwhile its app showed the laptop
+    // alone and then the primary again. Here the home address takes connections and answers
+    // none, with a hello timeout longer than the whole test.
+    const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    try {
+      fake = new FakeServer();
+      const ph = signedInHome(fake);
+      primary = await startPrimary({ noLan: true, heartbeatMs: 1000, home: ph.home, toml: ph.toml, daemon: { cloud: { keys: [fake.publicKey] } } });
+      await waitFor(() => fake!.primaryOf()?.primary === primary!.d.identity.id, 5000);
+      secondary = await startSecondary(primary, { noEndpoint: true, relayOnly: true, heartbeatMs: 1000, relinkGraceMs: 15_000, nodes: `primary = "127.0.0.1:${silent.port}"\nhello_timeout_ms = 60000\n` });
+      await linked(secondary, 10_000);
+      expect(secondary.nodes.via()).toBe("relay");
+      const app = await TestClient.connect(secondary.api.url);
+      clients.push(app);
+      const first = (await app.hello(secondary.token, { name: "desktop" })) as { result: { node: string } };
+      expect(first.result.node).toBe(primary.d.identity.id);
+      // the relay has a moment: the link goes, and the app is closed to connect again
+      const dropped = Date.now();
+      expect(fake.dropPeers()).toBeGreaterThan(0);
+      expect((await app.closed).code).toBe(4409);
+      const again = await TestClient.connect(secondary.api.url);
+      clients.push(again);
+      // its hello is held for the link, and answered by the primary: one reconnect, never this machine alone
+      const back = (await again.hello(secondary.token, { name: "desktop" })) as { result: { node: string; client: { via: string } } };
+      const took = Date.now() - dropped;
+      expect(back.result.node).toBe(primary.d.identity.id);
+      expect(back.result.client.via).toBe("relay");
+      // inside the 5 s an older desktop app waits for a hello's answer
+      expect(took).toBeLessThan(5000);
+      expect(secondary.nodes.via()).toBe("relay");
+    } finally {
+      silent.stop(true);
+    }
+  }, 40_000);
+
   test("a backup through the relay takes a snapshot many times the server's largest message, and no link closes for it", async () => {
     // Sent whole, it closed the primary's link to the server (1006), and every machine's tunnel
     // with it, each time a backup joined over the relay.

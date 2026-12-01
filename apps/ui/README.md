@@ -62,7 +62,15 @@ asks the node for a ticket — so a change to how a view is isolated is made in 
 cophylad writes its own log to `<home>/data/cophylad.log` (the shell names it in `COPHYLAD_LOG_FILE`),
 and its stdout and stderr go to `<home>/data/cophylad.stderr.log`. The shell starts cophylad only when a
 connection is refused, at most once every 15 s, so a daemon the user started is found, not
-duplicated. A second launch of the app focuses the first.
+duplicated. A hello's answer may take 20 s: a secondary holds its own app's hello up to 15 s
+while its link to the primary comes back (`[nodes] relink_grace_ms`), and a shell that gave
+up sooner found the machine alone and then the primary again, two loads after every wake of
+a laptop. A second launch of the app focuses the first, unless it says `--hidden` (the login
+item, an update's relaunch). On macOS a lock on `shell.lock` in the app's local data folder
+(`single.rs`) is taken before anything else: the single-instance plugin there listens on a
+socket in `/tmp` only after it found none, and two shells started in the same instant (the
+two launchers an update once started) both ran; the one that finds the lock taken hands its
+arguments to the holder through that socket and exits.
 
 ## Installed mode
 

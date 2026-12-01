@@ -518,8 +518,10 @@ downloaded (size and hash checked, `data/downloads/`) and staged: the platform i
 into `data/brain/staged/<v>/`. A staged brain is applied by restarting brain-link (promoted
 to `data/brain/current`, the old one to `previous`) when the daemon is idle; a staged
 platform by stopping the daemon when idle and, on the automatic path, no desktop app is
-attached (the tray offers the restart otherwise); the launcher rotates the pointers at the
-next start. Idle means no open ask, no held hook response, no agent prompt in flight or
+attached (the tray offers the restart otherwise); a desktop app this node closed to connect
+again (4409: a role change, or the link it was relayed on gone) counts as attached until it
+is back, 30 s at most, so the gap of a laptop's wake is no moment to stop in; the launcher
+rotates the pointers at the next start. Idle means no open ask, no held hook response, no agent prompt in flight or
 queued, the brain not starting and no brain request in flight, no download running.
 `update.apply` needs only idle and answers `conflict` with the reasons otherwise; for the
 platform, `whenIdle` waits instead (it answers `{waiting}`, `update.state` carries the same
@@ -1012,7 +1014,11 @@ secondary streams its sessions, asks,
 workspaces, audit rows and samples up and serves the requests the primary forwards, each
 gated here as principal `node` under `[gate.policy.node]`; its own clients are relayed to
 the primary while the link holds; when it drops, a hello waits up to `[nodes]
-relink_grace_ms` for it, and is served locally after. A backup (`[node] backup = true`)
+relink_grace_ms` (15 s) for it, and is served locally after. Seeking, the LAN endpoints are
+tried one after another and the relay beside them once they have had 1.5 s (`seek.ts`), the
+first way to reach the primary joining it and a later one let go before it joins: away from
+home every LAN endpoint took its whole hello timeout, and a laptop's link came back over the
+relay 20 s after a wake, past that wait. A backup (`[node] backup = true`)
 also takes a replica of the primary-only tables and the editable files, applied at the store
 with the scheduler and the hooks inactive.
 

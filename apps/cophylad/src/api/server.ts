@@ -80,7 +80,7 @@ import { toldToClients } from "../gate/audit.ts";
 import type { Gate } from "../gate/index.ts";
 import type { Policy } from "../gate/policy.ts";
 import type { Logger } from "../log.ts";
-import { clientResult, clientRow, ClientRegistry, CLOSE_HOLD_ENDED, forAccess } from "./clients.ts";
+import { clientResult, clientRow, ClientRegistry, CLOSE_HOLD_ENDED, CLOSE_ROLE_CHANGED, forAccess } from "./clients.ts";
 import type { ClientSocket, ListenerKind, SendOptions } from "./clients.ts";
 import type { Redeemed } from "../grants/phones.ts";
 import type { Grants, RedeemHow } from "../grants/store.ts";
@@ -376,7 +376,6 @@ interface Conn {
 const HELLO_DEADLINE_MS = 5000;
 const STOP_WAIT_MS = 200;
 const CLOSE_UNAUTHENTICATED = 4401;
-const CLOSE_ROLE_CHANGED = 4409;
 /** What the node closes a socket with on purpose (a refusal or revoke, the LAN turned off, a hold let go): its client is not held for a return. */
 const NOT_HELD_ON: ReadonlySet<number> = new Set([CLOSE_UNAUTHENTICATED, 4410, CLOSE_HOLD_ENDED]);
 const MAX_PAYLOAD = 16 * 1024 * 1024;
@@ -1404,7 +1403,7 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
           return;
         }
       }
-      registry.remove(client.id);
+      registry.remove(client.id, code);
       if (ws.data.relayed !== undefined) deps.nodes?.relay?.close(ws.data.relayed);
       // A relayed client too: what this node answered it itself (a staged view, a stream it opened) goes with its socket.
       deps.policy.forgetSession(client.id);

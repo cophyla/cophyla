@@ -4,7 +4,7 @@ version = "0.33.0"
 description = "Cophyla's desktop app: a Tauri 2 shell that hosts views and starts cophylad"
 license = "Apache-2.0"
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 
 # The shell is `cophyla-ui` inside `versions/<v>/` (`cophyla-ui.exe`, `Cophyla.app/Contents/MacOS/cophyla-ui`);
 # `Cophyla` is the launcher (apps/installer).

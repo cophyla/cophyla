@@ -31,6 +31,9 @@ mod memory;
 mod notify;
 mod cophylad;
 mod page;
+#[cfg(unix)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod single;
 mod stream;
 mod talkkey;
 mod tray;
@@ -195,6 +198,24 @@ mod app_menu {
 fn main() {
     applog::init();
     high_qos();
+    // One shell on macOS, whatever starts how many at once (single.rs); the lock is held until the process ends.
+    #[cfg(target_os = "macos")]
+    let _shell_lock = match single::lock_path().map(|p| single::claim(&p)) {
+        Some(Ok(single::Claim::Mine(file))) => Some(file),
+        Some(Ok(single::Claim::Taken)) => {
+            match single::hand_over(&single::socket_path(notify::AUMID)) {
+                Ok(()) => log::info!("another Cophyla runs: this start went to it"),
+                Err(e) => log::warn!("another Cophyla runs, and this start could not reach it: {e}"),
+            }
+            applog::flush(std::time::Duration::from_secs(1));
+            std::process::exit(0);
+        }
+        Some(Err(e)) => {
+            log::warn!("the lock that keeps one Cophyla running could not be taken: {e}");
+            None
+        }
+        None => None,
+    };
     // Before any window: the id a toast is attributed to belongs to the process.
     notify::set_process_aumid();
     let hidden = std::env::args().skip(1).any(|a| a == HIDDEN_FLAG);
@@ -208,7 +229,12 @@ fn main() {
         _ => {}
     });
     let app = builder
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| tray::show_window(app)))
+        // Another start shows the window, unless it was one that starts hidden (the login item, an update's relaunch).
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if !argv.iter().skip(1).any(|a| a == HIDDEN_FLAG) {
+                tray::show_window(app);
+            }
+        }))
         .plugin(voice::plugin())
         .manage(cophylad::Link::new())
         .manage(voice::TalkKey::default())
