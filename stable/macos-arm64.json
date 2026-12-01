@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1796048278849,
+  "generatedAt": 1796119001957,
   "releases": [
     {
       "component": "brain",
@@ -39,6 +39,23 @@
       "sha256": "a4dd69ea520954f6be0c22a7693866a2078bca8f568b98669f6a6edb40b19ad7",
       "signature": "ed25519:C92Nu+1XziZIzyZkJnCvyfA0J5GPqJtS1huBlHFCY3O0CNONHUpa5LL0H6TNhEafql2RS8Rd7PQQTc7BsiHLBA==",
       "publishedAt": 1791285528651
+    },
+    {
+      "component": "platform",
+      "name": "platform-0.33.1-macos-arm64.tar.gz",
+      "version": "0.33.1",
+      "channel": "stable",
+      "os": "macos",
+      "arch": "arm64",
+      "protocol": {
+        "min": 1,
+        "max": 1
+      },
+      "url": "https://github.com/cophyla/cophyla/releases/download/platform-v0.33.1/platform-0.33.1-macos-arm64.tar.gz",
+      "size": 101389953,
+      "sha256": "c333cff93b809fd5807e0bb552f91771e4de271cbe48c7519e2b6bb992916b43",
+      "signature": "ed25519:iGMZfIJcq24zvSCJw/7NSzkSvTvmQY1iW3MoXHEEVpqdJXtnIgnpjJ5ce1bDQg/UZaZSrROQcMbDIu0gPDEnBg==",
+      "publishedAt": 1796117416954
     },
     {
       "component": "platform",
