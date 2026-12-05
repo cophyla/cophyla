@@ -7,11 +7,13 @@
 // The rules are scoped to the harness that started the shim, because the environment is
 // inherited. A Codex thread may run in a shared app-server whose variables are those of
 // whatever terminal started it, so a Codex call is known by its thread alone. A spawn cophylad
-// made over ACP is known by its nonce. A Claude session is known by its messaging pipe,
-// `CLAUDE_PID`, `CLAUDE_CODE_SESSION_ID` (aliases keep it valid after `/clear`) and the
-// shim's parent, which is the session's process; these must agree, and the tether terminal
-// is asked only when none of them is known. Muse and anything else: the parent, then the
-// terminal.
+// made over ACP is known by its nonce. A Claude session is known by what belongs to its
+// process: its messaging pipe, `CLAUDE_PID` and the shim's parent, which must agree.
+// `CLAUDE_CODE_SESSION_ID` is the conversation the process was in when it started the shim,
+// and goes stale when the process moves to another: aliases keep it valid after `/clear`, but
+// after `/branch` the conversation it left may go on in another process, and the variable
+// then names that one. So it is asked only when nothing of the process names a session, then
+// the tether terminal. Muse and anything else: the parent, then the terminal.
 
 import type { Session } from "@cophyla/protocol";
 
@@ -78,15 +80,19 @@ export function identify(evidence: Evidence, meta: Record<string, unknown> | und
       found = evidence.nonce ? agree([{ how: "spawn nonce", session: lookup.byNonce(evidence.nonce) }]) : undefined;
       break;
     case "claude": {
-      const pieces: Piece[] = [];
+      const ofProcess: Piece[] = [];
       const pipe = env["CLAUDE_CODE_MESSAGING_SOCKET"];
-      if (pipe) pieces.push({ how: "messaging pipe", session: lookup.byPipe(pipe) });
+      if (pipe) ofProcess.push({ how: "messaging pipe", session: lookup.byPipe(pipe) });
       const pid = num(env["CLAUDE_PID"]);
-      if (pid !== undefined) pieces.push({ how: "CLAUDE_PID", session: lookup.byPid(pid) });
+      if (pid !== undefined) ofProcess.push({ how: "CLAUDE_PID", session: lookup.byPid(pid) });
+      if (evidence.ppid !== undefined) ofProcess.push({ how: "parent process", session: lookup.byPid(evidence.ppid) });
       const id = env["CLAUDE_CODE_SESSION_ID"];
-      if (id) pieces.push({ how: "CLAUDE_CODE_SESSION_ID", session: lookup.claudeSession(id) });
-      if (evidence.ppid !== undefined) pieces.push({ how: "parent process", session: lookup.byPid(evidence.ppid) });
-      found = agree(pieces) ?? agree([{ how: "tether terminal", session: terminal() }]);
+      const conversation: Piece = { how: "CLAUDE_CODE_SESSION_ID", session: id ? lookup.claudeSession(id) : undefined };
+      const own = agree(ofProcess);
+      // Leaving the variable out was always allowed, so letting it lose to the process lets no
+      // one claim more than before.
+      if (own && "session" in own) found = conversation.session?.id === own.session.id ? { session: own.session, how: `${own.how} + ${conversation.how}` } : own;
+      else found = own ?? agree([conversation]) ?? agree([{ how: "tether terminal", session: terminal() }]);
       break;
     }
     default: {

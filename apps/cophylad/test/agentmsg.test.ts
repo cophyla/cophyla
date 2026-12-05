@@ -98,15 +98,27 @@ describe("who is calling", () => {
   test("a Claude session by its pipe, its pid, its id and the shim's parent, all agreeing", () => {
     const who = identify({ harness: "claude", ppid: 4100, env: { CLAUDE_CODE_MESSAGING_SOCKET: "\\\\.\\pipe\\LOCAL\\cc-msg-1", CLAUDE_PID: "4100", CLAUDE_CODE_SESSION_ID: "c-1" } }, undefined, lookup);
     expect("session" in who && who.session.id).toBe(claude.id);
-    expect("session" in who && who.how).toBe("messaging pipe + CLAUDE_PID + CLAUDE_CODE_SESSION_ID + parent process");
+    expect("session" in who && who.how).toBe("messaging pipe + CLAUDE_PID + parent process + CLAUDE_CODE_SESSION_ID");
     // any one of them is enough
     const byId = identify({ harness: "claude", env: { CLAUDE_CODE_SESSION_ID: "c-1" } }, undefined, lookup);
     expect("session" in byId && byId.session.id).toBe(claude.id);
   });
 
-  test("evidence that names two sessions is refused", () => {
+  test("evidence of the process that names two sessions is refused", () => {
     const who = identify({ harness: "claude", env: { CLAUDE_CODE_MESSAGING_SOCKET: "\\\\.\\pipe\\LOCAL\\cc-msg-2", CLAUDE_PID: "4100" } }, undefined, lookup);
     expect("error" in who && who.error).toContain("names more than one session");
+    const parent = identify({ harness: "claude", ppid: 4200, env: { CLAUDE_CODE_MESSAGING_SOCKET: "\\\\.\\pipe\\LOCAL\\cc-msg-1" } }, undefined, lookup);
+    expect("error" in parent && parent.error).toContain("names more than one session");
+  });
+
+  test("after a /branch the process is known by its own pipe and parent, though its CLAUDE_CODE_SESSION_ID names the conversation it left, which goes on in another", () => {
+    // the shim was started in c-2's conversation; the process branched into c-1's, and c-2 was resumed elsewhere
+    const who = identify({ harness: "claude", ppid: 4100, env: { CLAUDE_CODE_MESSAGING_SOCKET: "\\\\.\\pipe\\LOCAL\\cc-msg-1", CLAUDE_CODE_SESSION_ID: "c-2" } }, undefined, lookup);
+    expect("session" in who && who.session.id).toBe(claude.id);
+    expect("session" in who && who.how).toBe("messaging pipe + parent process");
+    // with nothing of the process known, the variable still names its session
+    const stale = identify({ harness: "claude", ppid: 9999, env: { CLAUDE_CODE_MESSAGING_SOCKET: "\\\\.\\pipe\\LOCAL\\cc-msg-9", CLAUDE_CODE_SESSION_ID: "c-2" } }, undefined, lookup);
+    expect("session" in stale && stale.session.id).toBe(other.id);
   });
 
   test("the tether terminal is asked only when nothing else names a session", () => {
