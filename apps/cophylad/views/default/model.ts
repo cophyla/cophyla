@@ -29,9 +29,11 @@
 // of their sessions as the user, each with the sessions it leads or all of them.
 // Types come from the protocol package; nothing else does, so the file runs in the frame as is.
 
-import type { Note, NotesState, Tracked, TrackerState } from "@cophyla/protocol";
+import type { Note, NotesState, Pin, PinsSettings, Tracked, TrackerState } from "@cophyla/protocol";
 import type { Focus, Group, GroupCandidate, GroupFile, GroupMember, GroupMemberRef, GroupNotify, GroupPhoto, GroupPost, GroupPostFrom, Leader, LeaderSpeaker, SessionStatus, SubagentRun, TalkMessage, TalkSummary, Team, TeamAgent, TeamClosedAgent, Teammate, TeammateConnection, TeammatePlace, TeammateShare, TeamOffer } from "@cophyla/protocol";
 import { applyNote, isNotifyCall } from "./notemodel.ts";
+import { applyPin, railLists } from "./pinmodel.ts";
+import type { PinsShow } from "./pinmodel.ts";
 import { isVoiceCall } from "./listenmodel.ts";
 import { applyTalk } from "./talkmodel.ts";
 import { applyTrack } from "./trackmodel.ts";
@@ -331,6 +333,16 @@ export interface ViewState {
   leaders: Map<string, Leader>;
   /** The node keeps leaders: `lead.list` answered. Refused by an older node or app (false), or not asked yet, no lead control shows. */
   leadOn?: boolean;
+  /** The pinned agents, by session, from `pin.list` and `pin.state`: a closed one keeps its card among the sessions. */
+  agentPins: Map<string, Pin>;
+  /** The node keeps pinned agents: `pin.list` answered. Refused by an older node or app, or not asked yet, no pin control shows. */
+  pinsOn?: boolean;
+  /** The pinned agents' settings, from `pins.get` and `pins.state`. */
+  pinsSettings?: PinsSettings;
+  /** Which agents the rail lists, as the user chose on this device. */
+  pinsShow: PinsShow;
+  /** The closed agents being turned back on from here, until they are up or it failed. */
+  pinWaking: Set<string>;
   /** This user's teammates, pending and active, from `teammate.list` and `teammate.state`. */
   teammates: Map<string, Teammate>;
   /** A teammate's code just made, while its panel shows. */
@@ -493,6 +505,12 @@ export type Action =
   | { type: "window.page"; session: string; opened: number; newest: number; events: SessionEvent[]; limit: number }
   /** `lead.list`'s answer; none when the node or the app refused it, being older than leaders. */
   | { type: "leaders"; leaders?: Leader[] }
+  | { type: "pins"; pins?: Pin[] }
+  | { type: "pin.state"; params: { pins: Pin[] } }
+  | { type: "pins.settings"; settings?: PinsSettings }
+  | { type: "pins.state"; params: PinsSettings }
+  | { type: "pins.show"; show: PinsShow }
+  | { type: "pin.waking"; session: string; on: boolean }
   /** The leaders, every one, as one was made, changed or went. */
   | { type: "lead.state"; params: { leaders: Leader[] } }
   /** `lead.set`'s answer: a speaker's group as it stands now. */
@@ -606,6 +624,9 @@ export function initialState(): ViewState {
     notes: new Map(),
     focus: new Map(),
     leaders: new Map(),
+    agentPins: new Map(),
+    pinsShow: "all",
+    pinWaking: new Set(),
     teammates: new Map(),
     teams: new Map(),
     teamOffers: new Map(),
@@ -880,7 +901,7 @@ export function forwardParams(c: Pick<SessionCard, "events" | "window">, page: n
 
 /** Folds one action in. Mutates and returns `state`; the renderer diffs the DOM. */
 export function apply(state: ViewState, action: Action): ViewState {
-  if (applyTeam(state, action) || applyLead(state, action) || applyTalk(state, action) || applyTrack(state, action) || applyNote(state, action) || applyPorts(state, action)) return state;
+  if (applyTeam(state, action) || applyLead(state, action) || applyTalk(state, action) || applyTrack(state, action) || applyNote(state, action) || applyPin(state, action) || applyPorts(state, action)) return state;
   switch (action.type) {
     case "host.ready": {
       const p = action.params;
@@ -945,9 +966,13 @@ export function apply(state: ViewState, action: Action): ViewState {
       return state;
     case "session.state": {
       const s = action.params;
-      // A session whose process closed leaves the rail, and its tab with it.
+      // A session whose process closed leaves the rail, and its tab with it; a pinned agent stays, closed.
       if (s.status === "ended") {
-        state.sessions.delete(s.id);
+        if (state.agentPins.has(s.id)) {
+          const was = state.sessions.get(s.id)?.session;
+          const c = card(state, s);
+          if (was !== undefined && atWork(was)) c.unseen = !c.open;
+        } else state.sessions.delete(s.id);
         return state;
       }
       const was = state.sessions.get(s.id)?.session;
@@ -961,7 +986,12 @@ export function apply(state: ViewState, action: Action): ViewState {
     case "sessions.live": {
       // One that ended while the line was down never heard its `ended`: what the node no longer lists leaves the rail.
       const live = new Set(action.ids);
-      for (const id of [...state.sessions.keys()]) if (!live.has(id)) state.sessions.delete(id);
+      for (const [id, c] of [...state.sessions]) {
+        if (live.has(id)) continue;
+        // a pinned agent the node no longer lists is closed, and stays
+        if (state.agentPins.has(id)) c.session = { ...c.session, status: "ended" };
+        else state.sessions.delete(id);
+      }
       return state;
     }
     case "session.event": {
@@ -1406,6 +1436,14 @@ export function apply(state: ViewState, action: Action): ViewState {
     case "notes.state":
       // folded by applyNote, above
       return state;
+    case "pins":
+    case "pin.state":
+    case "pins.settings":
+    case "pins.state":
+    case "pins.show":
+    case "pin.waking":
+      // folded by applyPin, above
+      return state;
     case "ports.loading":
     case "ports":
     case "port.state":
@@ -1746,7 +1784,7 @@ export function placeKey(path: string, platform?: Platform): string {
  * terminal (`terminals`, from `selectWaitingAgents`) is placed as a session is, by the folder
  * its terminal started in, and its tab follows the sessions' there.
  */
-export function selectGroups(state: ViewState, terminals: Terminal[] = []): SessionGroup[] {
+export function selectGroups(state: ViewState, terminals: Terminal[] = [], shown?: string): SessionGroup[] {
   interface Place {
     node: string;
     key: string;
@@ -1773,7 +1811,7 @@ export function selectGroups(state: ViewState, terminals: Terminal[] = []): Sess
   const own = new Map<SessionCard, Place>();
   for (const card of state.sessions.values()) {
     const s = card.session;
-    if (s.status === "ended") continue;
+    if (!railLists(state, card, shown)) continue;
     const w = s.workspace ? state.workspaces.get(s.workspace) : undefined;
     own.set(card, placeOf(s.node, w?.path ?? s.cwd, w));
   }
@@ -1853,7 +1891,22 @@ export function waitingAgent(state: ViewState, t: Terminal): boolean {
 
 /** The terminals whose agent CLI waits for its first prompt, for `selectGroups`. */
 export function selectWaitingAgents(state: ViewState): Terminal[] {
-  return [...state.terminals.values()].filter((t) => waitingAgent(state, t));
+  return [...state.terminals.values()].filter((t) => waitingAgent(state, t) && !wakingIn(state, t));
+}
+
+/**
+ * A pinned agent this view is turning back on works in the terminal's folder on its machine: the
+ * CLI waiting there is that agent coming back, whose own tab is in the rail already.
+ */
+function wakingIn(state: ViewState, t: Terminal): boolean {
+  if (state.pinWaking.size === 0) return false;
+  const platform = state.nodes.get(t.node)?.platform;
+  const key = placeKey(t.cwd, platform);
+  for (const id of state.pinWaking) {
+    const s = state.sessions.get(id)?.session;
+    if (s && s.node === t.node && placeKey(s.cwd, platform) === key) return true;
+  }
+  return false;
 }
 
 /**
@@ -2229,7 +2282,8 @@ export function quickTitle(q: QuickPlace, several: boolean): string {
 /** The terminal a session runs in, when this node holds it and the view may open it. */
 export function sessionTerminal(state: ViewState, session: Session): Terminal | undefined {
   const ref = session.native.terminal;
-  if (!ref || !state.scopes.includes("terminal")) return undefined;
+  // a closed pinned agent's terminal went with it: its pane shows its timeline
+  if (!ref || session.status === "ended" || !state.scopes.includes("terminal")) return undefined;
   const t = state.terminals.get(ref.id);
   return t && t.host === ref.host ? t : undefined;
 }

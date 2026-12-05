@@ -17,6 +17,10 @@
 //   cophyla teammates [list|invite|accept|connect|disconnect|end] the user's teammates, what is shared, and agents connected
 //                                             with each (`teammate.*`, on the primary)
 //   cophyla invite | join | leave             as `cophylad invite | join | leave`
+//   cophyla agents pins | pin | unpin | wake | send
+//                                             the pinned agents, and the door a script takes to
+//                                             turn a closed agent back on and message it
+//                                             (`pin.*`, `session.wake`, `session.send`, on the primary)
 //   cophyla agents uninstall                  takes the agents' MCP server out of every
 //                                             profile, with no daemon running (the
 //                                             uninstaller runs it)
@@ -206,16 +210,132 @@ async function teammatesCommand(argv: string[]): Promise<number> {
   }
 }
 
-/** `cophyla agents uninstall [--home H]`. */
+/** One of the user's agents as a command names it: running, or pinned and closed. */
+interface NamedAgent {
+  id: string;
+  name?: string;
+  title?: string;
+  status: string;
+  pinned: boolean;
+}
+
+/** The agent `want` names: its `sess_` id, or its name, a running one before a closed one; refused when it names none, or more than one. */
+export function pickAgent(agents: NamedAgent[], want: string): NamedAgent {
+  const key = want.trim().toLowerCase();
+  const byId = agents.find((a) => a.id.toLowerCase() === key);
+  if (byId) return byId;
+  const named = agents.filter((a) => [a.name, a.title].some((n) => n !== undefined && n.trim().toLowerCase() === key));
+  const running = named.filter((a) => a.status !== "ended");
+  const pick = running.length > 0 ? running : named;
+  if (pick.length === 1) return pick[0]!;
+  if (pick.length > 1) throw new Error(`${want} names ${pick.length} agents: give its id (${pick.map((a) => a.id).join(", ")})`);
+  throw new Error(`no running or pinned agent is called ${want}: cophyla agents pins lists the pinned ones`);
+}
+
+/** The user's running agents and their pinned ones, closed or not. */
+async function namedAgents(where: { home?: string; port?: string }, how: { name: string }): Promise<{ agents: NamedAgent[]; pins: ClientResult<"pin.list">["pins"] }> {
+  const [{ sessions }, { pins }] = await Promise.all([call(where, "session.list", {}, how), call(where, "pin.list", {}, how)]);
+  const pinned = new Set(pins.map((p) => p.session));
+  const live = new Set(sessions.map((s) => s.id));
+  const agents: NamedAgent[] = sessions.map((s) => ({ id: s.id, ...(s.name !== undefined ? { name: s.name } : {}), ...(s.title !== undefined ? { title: s.title } : {}), status: s.status, pinned: pinned.has(s.id) }));
+  for (const p of pins) if (!live.has(p.session)) agents.push({ id: p.session, ...(p.last.name !== undefined ? { name: p.last.name } : {}), ...(p.last.title !== undefined ? { title: p.last.title } : {}), status: "ended", pinned: true });
+  return { agents, pins };
+}
+
+/** What a message to an agent says: the words given, else stdin's (`-`, or none given and stdin not a terminal). */
+async function wordsOf(given: string[]): Promise<string> {
+  if (given.length > 0 && !(given.length === 1 && given[0] === "-")) return given.join(" ");
+  if (given.length === 0 && process.stdin.isTTY) throw new Error("say what to send: cophyla agents send <agent> <words…>, or - to read them from stdin");
+  let text = "";
+  for await (const chunk of process.stdin) text += String(chunk);
+  return text.replace(/\r?\n$/, "");
+}
+
+const AGENTS_USAGE = "usage: cophyla agents pins | pin <agent> [--auto-close on|off|default] | unpin <agent> | wake <agent> [--node <node_…>] | send <agent> [--wake] <words…|-> | uninstall\n";
+
+/**
+ * `cophyla agents …`: the pinned agents, listed, pinned and unpinned; `wake` turns a closed agent
+ * back on and waits until it is up; `send` gives an agent the user's words, typed into it as
+ * theirs (a slash command too, `/clear` say), turning it back on first when it is pinned and
+ * closed, or with `--wake` whenever it is closed. What a script calls to keep long-lived agents
+ * that sleep between messages. `uninstall` takes the agents' MCP server out of every profile.
+ */
 async function agentsCommand(argv: string[]): Promise<number> {
-  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { home: { type: "string" } }, strict: true });
-  if (positionals[0] !== "uninstall" || positionals.length !== 1) {
-    process.stderr.write("usage: cophyla agents uninstall [--home <dir>]\n");
-    return 2;
+  let verb = "";
+  try {
+    const { values, positionals } = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: { home: { type: "string" }, port: { type: "string" }, node: { type: "string" }, wake: { type: "boolean" }, "auto-close": { type: "string" } },
+      strict: true,
+    });
+    verb = positionals[0] ?? "";
+    if (verb === "uninstall") {
+      if (positionals.length !== 1) throw new Error("uninstall takes nothing more");
+      const r = await uninstallAgents(values.home);
+      for (const line of r.lines) process.stdout.write(line + "\n");
+      return r.ok ? 0 : 1;
+    }
+    const where = { ...(values.home !== undefined ? { home: values.home } : {}), ...(values.port !== undefined ? { port: values.port } : {}) };
+    // not `local`: a secondary passes these to its primary, which keeps the pins
+    const how = { name: "cophyla" };
+    const agent = async (): Promise<NamedAgent> => {
+      const want = positionals[1];
+      if (want === undefined) throw new Error(`name the agent: cophyla agents ${verb} <name|sess_…>`);
+      return pickAgent((await namedAgents(where, how)).agents, want);
+    };
+    const label = (a: NamedAgent) => a.name ?? a.title ?? a.id;
+    switch (verb) {
+      case "pins": {
+        const { pins, agents } = await namedAgents(where, how);
+        for (const p of pins) {
+          const a = agents.find((x) => x.id === p.session);
+          const auto = p.autoClose === undefined ? "" : p.autoClose ? "closes when idle" : "stays open";
+          process.stdout.write([p.session, a ? label(a) : p.session, a?.status === "ended" ? "closed" : (a?.status ?? "closed"), p.last.cwd, auto].join("\t") + "\n");
+        }
+        return 0;
+      }
+      case "pin": {
+        const a = await agent();
+        const ac = values["auto-close"];
+        if (ac !== undefined && !["on", "off", "default"].includes(ac)) throw new Error("--auto-close is on, off or default");
+        const r = await call(where, "pin.set", { session: a.id, ...(ac !== undefined ? { autoClose: ac === "default" ? null : ac === "on" } : {}) }, how);
+        process.stdout.write(`Pinned ${label(a)}${r.pin.autoClose === undefined ? "" : r.pin.autoClose ? ", closing itself once idle" : ", never closing itself"}.\n`);
+        return 0;
+      }
+      case "unpin": {
+        const a = await agent();
+        await call(where, "pin.remove", { session: a.id }, how);
+        process.stdout.write(`Unpinned ${label(a)}.\n`);
+        return 0;
+      }
+      case "wake": {
+        const want = positionals[1];
+        if (want === undefined) throw new Error("name the agent: cophyla agents wake <name|sess_…>");
+        // a closed session that is not pinned is named by its id, with its machine when it is not this one
+        const id = /^sess_/i.test(want) ? want : (await agent()).id;
+        const r = await call(where, "session.wake", { id, ...(values.node !== undefined ? { node: values.node } : {}) }, how);
+        process.stdout.write(r.woke ? `Turned ${want} back on.\n` : `${want} was running already.\n`);
+        return 0;
+      }
+      case "send": {
+        const want = positionals[1];
+        if (want === undefined) throw new Error("name the agent: cophyla agents send <name|sess_…> <words…>");
+        const id = /^sess_/i.test(want) ? want : (await agent()).id;
+        const text = await wordsOf(positionals.slice(2));
+        if (text.trim() === "") throw new Error("nothing to send");
+        const r = await call(where, "session.send", { id, text, ...(values.wake ? { wake: true } : {}) }, how);
+        process.stdout.write(`${r.woke ? "Turned it back on, and sent" : "Sent"}${r.status === "held" ? " (held until it takes messages)" : ""}.${r.ref !== undefined ? ` ${r.ref}` : ""}\n`);
+        return 0;
+      }
+      default:
+        process.stderr.write(AGENTS_USAGE);
+        return 2;
+    }
+  } catch (e) {
+    process.stderr.write(`cophyla agents${verb ? ` ${verb}` : ""}: ${e instanceof Error ? e.message : String(e)}\n`);
+    return 1;
   }
-  const r = await uninstallAgents(values.home);
-  for (const line of r.lines) process.stdout.write(line + "\n");
-  return r.ok ? 0 : 1;
 }
 
 const HELP = `cophyla: the Cophyla commands, for the daemon running on this machine
@@ -261,6 +381,19 @@ const HELP = `cophyla: the Cophyla commands, for the daemon running on this mach
 
   cophyla invite | join | leave
                  as cophylad invite | join | leave
+  cophyla agents pins
+                 your pinned agents: running or closed, and whether each closes itself
+  cophyla agents pin <agent> [--auto-close on|off|default]
+                 keep an agent for the long term: closed, it is still listed and a
+                 message turns it back on; --auto-close over the Settings' choice
+  cophyla agents unpin <agent>
+  cophyla agents wake <agent> [--node <node_…>]
+                 turn a closed agent back on where it last ran, and wait until it is up;
+                 one that is not pinned by its sess_ id, with --node when on another machine
+  cophyla agents send <agent> [--wake] <words…|->
+                 type your words into an agent (a slash command too, /clear say), turning
+                 a pinned one back on first when it is closed, any closed one with --wake;
+                 - reads the words from stdin
   cophyla agents uninstall
                  take the agents' MCP server (cophyla-agents) out of every Claude and Codex
                  profile; run with the daemon stopped, as the uninstaller does

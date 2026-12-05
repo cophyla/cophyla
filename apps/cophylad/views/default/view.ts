@@ -97,6 +97,8 @@ import type { Splice } from "./dictation.ts";
 import { TeamControl } from "./teamctl.ts";
 import { newTeamUi } from "./teamview.ts";
 import { LeadControl } from "./leadctl.ts";
+import { PinControl } from "./pinctl.ts";
+import { closedPin } from "./pinmodel.ts";
 import { TalkControl } from "./talkctl.ts";
 import { newTalkUi } from "./talkview.ts";
 import { TrackControl } from "./trackctl.ts";
@@ -206,6 +208,19 @@ const lead = new LeadControl({
   dispatch: (action) => dispatch(action),
   draw: () => draw(),
   phone: () => phone.matches,
+});
+const pins = new PinControl({
+  rpc,
+  state,
+  ui,
+  dispatch: (action) => dispatch(action),
+  draw: () => draw(),
+  select: (session) => void select(session),
+  savePrefs: (key, value) => {
+    prefs = { ...prefs, [key]: value };
+    void rpc.request("host.savePrefs", { prefs }).catch(() => {});
+  },
+  fail: (what, e) => fail(what, e),
 });
 const talks = new TalkControl({
   rpc,
@@ -502,6 +517,7 @@ rpc.onNotification((n) => {
         restoreViewChoice(prefs["view"]);
         ui.chatScale = chatScaleFrom(prefs["chatScale"]);
         track.restore(prefs);
+        pins.restore(prefs["pinsShow"]);
       }
       dispatch({ type: "host.ready", params: ready });
       return;
@@ -561,6 +577,7 @@ rpc.onNotification((n) => {
         void loadContextOn();
         team.connected();
         lead.connected();
+        pins.connected();
         talks.connected();
         track.connected();
         notes.connected();
@@ -620,6 +637,7 @@ rpc.onNotification((n) => {
       if (node.id === state.node) {
         team.again();
         lead.again();
+        pins.again();
         talks.again();
         track.again();
         notes.again();
@@ -703,8 +721,8 @@ rpc.onNotification((n) => {
       const s = n.params as Session;
       dispatch({ type: "session.state", params: s });
       if (s.status === "ended" && ui.kill?.session === s.id) ui.kill = undefined;
-      // The session shown ended and left the rail: the chat shows, and the node hears the tab closed.
-      if (s.status === "ended" && ui.selected === s.id) {
+      // The session shown ended and left the rail: the chat shows, and the node hears the tab closed. A pinned one stays, closed.
+      if (s.status === "ended" && ui.selected === s.id && !state.sessions.has(s.id)) {
         ui.selected = undefined;
         openTab();
       }
@@ -770,6 +788,10 @@ rpc.onNotification((n) => {
       return;
     case "lead.state":
       lead.notification(n.method, n.params);
+      return;
+    case "pin.state":
+    case "pins.state":
+      pins.notification(n.method, n.params);
       return;
     case "talk.state":
     case "talk.said":
@@ -2518,6 +2540,9 @@ async function send(session: string, text: string, prefix = ""): Promise<boolean
   if (!trimmed) return false;
   // shown far back: the newest comes first, where what is sent lands
   if (state.sessions.get(session)?.window) await latest(session);
+  const card = state.sessions.get(session);
+  const asleep = card !== undefined && closedPin(state, card.session);
+  if (asleep) dispatch({ type: "pin.waking", session, on: true });
   try {
     const r = await rpc.request<{ status: "queued" | "held"; ref: string }>("session.send", { id: session, text: trimmed });
     dispatch({ type: "send.result", session, ref: r.ref, text: trimmed, at: Date.now(), status: r.status });
@@ -2531,6 +2556,8 @@ async function send(session: string, text: string, prefix = ""): Promise<boolean
   } catch (e) {
     fail("send", e);
     return false;
+  } finally {
+    if (asleep) dispatch({ type: "pin.waking", session, on: false });
   }
 }
 
@@ -4473,6 +4500,7 @@ function openTab(): void {
   dispatch({ type: "tab.open", session: ui.selected });
   watch();
   if (ui.selected !== undefined && state.connected) firstPages.set(ui.selected, loadEarlier(ui.selected));
+  pins.readShown();
   // An agent's files show as its tab opens, read afresh.
   refreshExplorer();
 }
@@ -4540,10 +4568,11 @@ document.addEventListener("click", (ev) => {
   if (ui.fileMenu && !(ev.target as Element | null)?.closest(".file-menu")) closeFileMenu();
   team.outside(ev.target as Element | null);
   lead.outside(ev.target as Element | null);
+  pins.outside(ev.target as Element | null);
   const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
   if (!target || (target as HTMLButtonElement).disabled) return;
   // Group chats' and teammates' own, and the share form's folder picker; then Lead and its list; then a Messages pane's.
-  if (team.click(target) || lead.click(target) || talks.click(target) || track.click(target) || notes.click(target) || listen.click(target) || ports.click(target)) return;
+  if (team.click(target) || lead.click(target) || pins.click(target) || talks.click(target) || track.click(target) || notes.click(target) || listen.click(target) || ports.click(target)) return;
   if (chatFilesClick(target)) return;
   switch (target.dataset["action"]) {
     case "window-latest":

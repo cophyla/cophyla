@@ -26,6 +26,10 @@ import {
   Leader,
   LeaderSpeaker,
   LEAD_TARGETS_MAX,
+  Pin,
+  PinsSettings,
+  PIN_IDLE_MAX_MINUTES,
+  PIN_IDLE_MIN_MINUTES,
   GroupMemberKey,
   GroupNotify,
   GroupPost,
@@ -716,10 +720,22 @@ export const clientRequests = {
     }),
     result: z.object({ events: z.array(SessionEvent) }),
   },
+  /**
+   * Sends a session the user's words. A pinned agent that is closed is turned back on first, where
+   * it last ran, and the words go once it is up; `wake` does that for any closed session that can
+   * be taken up again (what `session.reopen` takes), so a script may start one and message it in
+   * one request. The answer says `woke` when it was turned back on.
+   */
   "session.send": {
-    params: z.object({ id: SessionId, text: z.string() }),
+    params: z.object({ id: SessionId, text: z.string(), wake: z.boolean().optional() }),
     result: SendResult,
   },
+  /**
+   * Turns a closed session back on where it left off, as `session.reopen` does, and answers once
+   * it takes messages: `woke` false when it was running already. The node it ran on is found from
+   * its pin, or named (`node`) as a `session.closed` row names it.
+   */
+  "session.wake": { params: z.object({ id: SessionId, node: NodeId.optional() }), result: z.object({ id: SessionId, woke: z.boolean() }) },
   /**
    * Raises the window a session runs in, or opens one. With `open: false` none is opened: where
    * no window shows a session in a tether terminal, or a background job it attaches into one,
@@ -1537,6 +1553,30 @@ export const clientRequests = {
   "lead.set": { params: z.object({ speaker: LeaderSpeaker, targets: z.union([z.literal("all"), z.array(SessionId).min(1).max(LEAD_TARGETS_MAX)]) }), result: z.object({ leader: Leader }) },
   /** `speaker` leads no more: its messages reach its group as another agent's again. */
   "lead.remove": { params: z.object({ speaker: LeaderSpeaker }), result: Empty },
+  /** The pinned agents: the user's sessions kept for the long term, closed or running. */
+  "pin.list": { params: Empty, result: z.object({ pins: z.array(Pin) }) },
+  /**
+   * Pins one of the user's own sessions, or changes whether a pinned one closes itself once idle
+   * (`autoClose`: true or false over the settings, `null` back to following them). A session
+   * the chat runs in, another person's, or one that ran headless cannot be pinned (`invalid`).
+   */
+  "pin.set": { params: z.object({ session: SessionId, autoClose: z.boolean().nullable().optional() }), result: z.object({ pin: Pin }) },
+  /** The user looked at what a pinned agent last did: its `unread` goes. */
+  "pin.read": { params: z.object({ session: SessionId }), result: Empty },
+  /** Unpins a session: a closed one leaves the lists, and a message no longer turns it back on. */
+  "pin.remove": { params: z.object({ session: SessionId }), result: Empty },
+  /** The pinned agents' settings: closing themselves once idle, and which messages turn a closed one back on. */
+  "pins.get": { params: Empty, result: PinsSettings },
+  /** Changes the pinned agents' settings, the ones named. Answers them as they are now. */
+  "pins.set": {
+    params: z.object({
+      autoClose: z.boolean().optional(),
+      idleMinutes: z.number().int().min(PIN_IDLE_MIN_MINUTES).max(PIN_IDLE_MAX_MINUTES).optional(),
+      wakeOnAgents: z.boolean().optional(),
+      wakeOnPeople: z.boolean().optional(),
+    }),
+    result: PinsSettings,
+  },
   /** This user's teammates, pending and active. */
   "teammate.list": { params: Empty, result: z.object({ teammates: z.array(Teammate) }) },
   /**
@@ -1980,6 +2020,10 @@ export const clientNotifications = {
   "focus.state": z.object({ session: SessionId, focus: Focus.optional() }),
   /** The leaders, every one, whenever one is made, changes or goes. */
   "lead.state": z.object({ leaders: z.array(Leader) }),
+  /** The pinned agents, every one, whenever one is pinned, unpinned or changes. */
+  "pin.state": z.object({ pins: z.array(Pin) }),
+  /** The pinned agents' settings, whenever they change. */
+  "pins.state": PinsSettings,
   /** A teammate's row when it is made, used, changes or ends (`state: ended`, the last word about it). */
   "teammate.state": Teammate,
   /** A team's row when it is made, changes, or this side's user is no longer in it (`gone`, the last word about it). */

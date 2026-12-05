@@ -291,6 +291,12 @@ export class Connections {
     return s && s.status !== "ended" ? s : undefined;
   }
 
+  /** Whether `s` is an end of a connection that lasts: closing it would end the connection (a pinned agent idle its time is left open). */
+  connects(s: Session): boolean {
+    if (!this.deps.routes()) return false;
+    return this.rows.list().some((r) => r.state === "active" && this.isEnd(r, s));
+  }
+
   /** Whether `s` is this connection's end now. */
   private isEnd(row: ConnectionRow, s: Session): boolean {
     if (row.terminal) return s.node === row.node && sameTerminal(s.native.terminal, row.terminal);

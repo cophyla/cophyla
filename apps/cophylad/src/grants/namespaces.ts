@@ -60,6 +60,13 @@ export const TEAMS_KV_NS = "teams";
 export const LEADERS_KV_NS = "leaders";
 
 /**
+ * The pinned agents (see `pins/`): one key each by session, and their settings under
+ * `pins.settings`. Replicated to the backups; never the brain's, never in the cloud backup.
+ */
+export const PINS_KV_NS = "pins";
+export const PINS_SETTINGS_NS = "pins.settings";
+
+/**
  * Files between two people (see `peerfiles/`): what this side's agents offered another person's,
  * with where each is, and what this primary lets its machines read of other people's.
  */
@@ -117,6 +124,8 @@ export const RESERVED_KV_NS: readonly string[] = [
   TEAMMATES_KV_NS,
   TEAMS_KV_NS,
   LEADERS_KV_NS,
+  PINS_KV_NS,
+  PINS_SETTINGS_NS,
   PEER_FILES_NS,
   PEER_PULLS_NS,
   TALK_KV_NS,

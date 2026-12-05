@@ -135,7 +135,7 @@ export interface SessionsDeps {
   env?: Record<string, string | undefined>;
   /** How long a session whose context was cleared waits for its new id; a test shortens it. */
   clearGraceMs?: number;
-  /** How long a reopened Codex or Muse CLI is given to say so with a hook (`REOPEN_HOOK_MS`); a test shortens it. */
+/** How long a reopened Codex or Muse CLI is given to say so with a hook (`REOPEN_HOOK_MS`); a test shortens it. */
   reopenHookMs?: number;
   /** How long a send that clears a context waits for the new one; a test shortens it. */
   clearWaitMs?: number;
@@ -351,6 +351,8 @@ interface LiveRecord extends SessionRecord {
   ancestry?: { pid: number; chain?: ProcessInfo[] };
   /** Claude or Codex: its prompt or composer has been seen up, so a screen without it is a dialog; until then the session is starting. */
   prompted?: boolean;
+  /** When it was last resumed after it ended: an agent's message waits a while for its new process's pipe. */
+  revivedAt?: number;
   /** Hooks handled so far: tells a Stop's late settling that another hook came meanwhile. */
   hooks?: number;
   /** Claude: tool results from hooks waiting for their call to be recorded first, by the call's id. */
@@ -492,6 +494,8 @@ const INTERRUPTED: ReadonlySet<string> = new Set(["gone", "inactive"]);
  * first prompt.
  */
 const REOPEN_HOOK_MS = 5000;
+/** How long an agent's message to a Claude session just resumed waits for its new process's messaging pipe. */
+export const REVIVE_PIPE_MS = 20_000;
 /** A burst of sessions registering (a daemon start) is mirrored once per profile, this long after the last. */
 const MIRROR_DELAY_MS = 2000;
 const BROADCAST_MS = 250;
@@ -1994,6 +1998,10 @@ export class Sessions implements SessionHost {
     rec.session.profile = seed.profile;
     rec.tail = undefined;
     rec.parser = undefined;
+    // The old process's pipe is gone with it: the new one's comes with its registry entry.
+    delete rec.handles.pipe;
+    delete rec.handles.token;
+    (rec as LiveRecord).revivedAt = now;
     // A new process may be behind it: the next hook looks for it again.
     rec.ancestorsChecked = false;
     this.deps.store.sessions.update(rec.session);
@@ -2341,6 +2349,13 @@ export class Sessions implements SessionHost {
   history(id: string, opts: { before?: number; around?: number; limit?: number } = {}, part?: string): SessionEvent[] {
     if (!this.get(id, part)) throw new RpcError("not_found", `no session ${id}`);
     return this.deps.store.sessionEvents.history(id, { limit: opts.limit ?? 50, ...(opts.before !== undefined ? { before: opts.before } : {}), ...(opts.around !== undefined ? { around: opts.around } : {}) });
+  }
+
+  /** Waits for a Claude session resumed in the last minute to have its pipe, up to `REVIVE_PIPE_MS`; one resumed longer ago is not waited for. */
+  private async pipeAfterRevive(rec: LiveRecord): Promise<void> {
+    if (rec.revivedAt === undefined || this.now() - rec.revivedAt > 60_000) return;
+    const until = Date.now() + REVIVE_PIPE_MS;
+    while (!rec.handles.pipe && rec.session.status !== "ended" && Date.now() < until) await new Promise((r) => setTimeout(r, TERMINAL_POLL_MS));
   }
 
   private must(id: string, part?: string): LiveRecord {
@@ -3744,6 +3759,9 @@ export class Sessions implements SessionHost {
       this.log.info("prompt sent", { session: id, ref });
       return { status: "queued", ref };
     }
+    // Just resumed (a pinned agent a message turned back on): its new process's pipe comes with
+    // its registry entry, a moment after the hook that brought the record back.
+    if (agent && adapter.harness === "claude" && !rec.handles.pipe) await this.pipeAfterRevive(rec);
     const ref = `cophylad-${ulid(this.now())}`;
     // An agent's envelope names its sender, so it needs no prefix of cophylad's. Nor do the
     // user's words into a Codex thread, a leader's among them: its app-server takes them as the

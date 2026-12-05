@@ -10,7 +10,8 @@
 // (`lead.state`) and to the brain (`lead.updated`). A leader is keyed by the cophylad session id,
 // which survives `/clear` and Reopen; a new process in the same terminal is a new session and
 // starts unpromoted. A row whose leader or target ended lies dormant until a reopen, and goes
-// seven days after the end. Once, on the primary, a config whose retired
+// seven days after the end, unless it is a pinned agent: one closed is led and leads as ever,
+// a leader's message turning it back on, and its grant stays as long as its pin. Once, on the primary, a config whose retired
 // `[sessions].brain_sends` says `typed` becomes the chat leading every agent.
 
 import { RpcError } from "@cophyla/protocol";
@@ -47,6 +48,8 @@ export interface LeadersDeps {
   routes: () => boolean;
   /** Every session this node knows: its own and its linked nodes'. */
   sessions: () => Session[];
+  /** A pinned agent that is closed, as last seen: known as the live ones are. */
+  closedPinned?: (id: string) => Session | undefined;
   /** A node's row, this one's own included. */
   node: (id: string) => LeadNode | undefined;
   /** Whether the config's retired `[sessions].brain_sends` says `typed`, read once to migrate. */
@@ -130,7 +133,7 @@ export class Leaders {
   // --- who leads whom --------------------------------------------------------------------------
 
   private known(id: string): Session | undefined {
-    return this.deps.sessions().find((s) => s.id === id);
+    return this.deps.sessions().find((s) => s.id === id) ?? this.deps.closedPinned?.(id);
   }
 
   /** One of the user's own sessions: never the chat's own, nor one a workspace node runs on another person's machine. */
@@ -185,7 +188,7 @@ export class Leaders {
   private refuse(id: string, as: "leader" | "target"): string | undefined {
     const s = this.known(id);
     if (!s) return `no session ${id} is known`;
-    if (s.status === "ended") return `${id} has ended`;
+    if (s.status === "ended" && !this.deps.closedPinned?.(id)) return `${id} has ended`;
     if (!this.own(s)) return `${id} is not one of your own sessions`;
     if (as === "target") return untypeable(s);
     return undefined;
@@ -258,7 +261,7 @@ export class Leaders {
       const ids = [...(row.speaker === "chat" ? [] : [row.speaker]), ...(row.targets === "all" ? [] : row.targets)];
       for (const id of ids) {
         const s = this.known(id);
-        if (s && s.status !== "ended") delete gone[id];
+        if ((s && s.status !== "ended") || this.deps.closedPinned?.(id)) delete gone[id];
         else gone[id] ??= s?.endedAt ?? now;
       }
       for (const id of Object.keys(gone)) if (!ids.includes(id)) delete gone[id];

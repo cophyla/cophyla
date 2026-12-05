@@ -172,6 +172,11 @@ export function focusWords(f: Focus, now: number): string {
   return `in focus for ${m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ""}`} more (${f.reason}): what you send waits for it`;
 }
 
+/** A pinned agent that is closed, as another agent reads it: whether its message turns it back on. */
+export function closedWords(r: Pick<AgentListing, "wakes">): string {
+  return r.wakes === false ? "closed (pinned); your user's settings let no other agent's message turn it back on" : "closed (pinned); your message turns it back on first, which takes a few seconds";
+}
+
 /** A teammate's open agents, as the model reads them. */
 function teammatesText(rows: TeammateListing[], now: number): string | undefined {
   if (rows.length === 0) return undefined;
@@ -190,7 +195,7 @@ function agentsText(rows: AgentListing[], connections: ConnectionListing[], now:
       ? "No other agent session is running that you can message."
       : `${rows.length === 1 ? "One agent session" : `${rows.length} agent sessions`} you can message (send_message with to set to the name):\n${rows
           .map((r) => {
-            const state = r.focus ? focusWords(r.focus, now) : r.status === "idle" && r.waiting ? `idle, waiting on ${r.waiting.on === "shell" ? "its shells" : "its user"}` : r.status.replace("_", " ");
+            const state = r.status === "ended" && r.pinned ? closedWords(r) : r.focus ? focusWords(r.focus, now) : r.status === "idle" && r.waiting ? `idle, waiting on ${r.waiting.on === "shell" ? "its shells" : "its user"}` : r.status.replace("_", " ");
             const led = r.led ? `, led by you${r.ask ? `, asking (${r.ask})` : ""}` : "";
             return `- ${r.alias}: ${words[r.harness] ?? r.harness} on ${r.nodeName}${r.folder ? `, in ${r.folder}` : ""}, ${state}${led}${r.intent ? `. ${r.intent}` : ""}`;
           })

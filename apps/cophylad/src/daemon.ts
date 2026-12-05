@@ -122,6 +122,8 @@ import { groupMethods } from "./groups/methods.ts";
 import { Leaders } from "./leaders/index.ts";
 import { leaderMethods } from "./leaders/methods.ts";
 import { Reports } from "./leaders/reports.ts";
+import { Pins } from "./pins/index.ts";
+import { pinMethods } from "./pins/methods.ts";
 import { SelfLogin } from "./teammates/login.ts";
 import { Teammates } from "./teammates/index.ts";
 import { teammateMethods } from "./teammates/methods.ts";
@@ -361,6 +363,8 @@ export interface Daemon {
   groups: Groups;
   /** The leaders: the sessions, and the chat, that speak to a group of the user's sessions as the user. */
   leaders: Leaders;
+  /** The pinned agents: kept for the long term, closed once idle where the user says, turned back on by a message. */
+  pins: Pins;
   tracker: Tracker;
   /** The notes agents leave the user (`notify_user`). */
   notes: Notes;
@@ -1305,6 +1309,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     brainSpawned = false;
     if (b) await b.stop();
   };
+  // The pinned agents, once built: a closed one's machine is where its requests go.
+  let pinsRef: Pins | undefined;
   nodes = new Nodes({
     config,
     paths: p,
@@ -1401,6 +1407,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       const s = routesHere() ? knownSessions().find((x) => x.id === id) : undefined;
       return s ? leadersLive.route("chat", s) : undefined;
     },
+    pinnedNode: (id) => pinsRef?.nodeOf(id),
     ...(opts.nodes?.now ? { now: opts.nodes.now } : {}),
   });
   const forwardHost = nodes.forwardHost;
@@ -1448,6 +1455,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     reports: () => (routesHere() ? reportsLive : undefined),
     talk: () => talkHere(),
     notes: () => (routesHere() ? notesLive : undefined),
+    pins: () => (routesHere() ? pinsRef : undefined),
     files: () => agentFiles,
     asks,
     ...(opts.transfers?.toolWaitMs !== undefined ? { toolWaitMs: opts.transfers.toolWaitMs } : {}),
@@ -1725,10 +1733,33 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     log: log.child("leaders"),
     routes: routesHere,
     sessions: knownSessions,
+    closedPinned: (id) => pinsRef?.closedOne(id),
     node: (id) => (id === identity.id ? node() : forwardHost.registryList().find((n) => n.id === id)),
     legacyTyped: () => config.sessions.brain_sends === "typed",
   });
   leadersLive.start();
+  // Pinned agents: sessions kept for the long term, closed once idle where the user says, turned back on by a message; kept by the primary.
+  const pinsLive = new Pins({
+    store,
+    bus,
+    log: log.child("pins"),
+    routes: routesHere,
+    sessions: knownSessions,
+    stored: (id) => sessions.get(id),
+    node: (id) => (id === identity.id ? node() : forwardHost.registryList().find((n) => n.id === id)),
+    linked: (n) => n === identity.id || forwardHost.linked(n),
+    stop: async (s) => {
+      if (s.node === identity.id) await sessions.stopSession(s.id, { as: "user" });
+      else await forwardHost.forward(s.node, "session.stop", { id: s.id, as: "user" }, {});
+    },
+    keepOpen: (s) => (connections?.connects(s) ? "connected to another person's agent" : undefined),
+    reopen: async ({ id, node: on }) => {
+      if (on === identity.id) await sessions.reopen(id, { profiles });
+      else await forwardHost.forward(on, "session.reopen", { id }, {});
+    },
+  });
+  pinsRef = pinsLive;
+  pinsLive.start();
   // What a session a leader messaged does next, told to the leader as the listeners hear an idle.
   const reportsLive = new Reports({
     bus,
@@ -1822,6 +1853,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       return w ? { workspace: w.name, path: w.path } : { path: s.cwd };
     },
     deliver: (s, text, info, opts) => deliverAnywhere(s, text, { ...info, ...(opts?.quiet ? { quiet: true } : {}) }),
+    wake: (id) => (pinsRef?.pinned(id) ? pinsRef.wake(id) : undefined),
+    pinned: (id) => pinsRef?.pinned(id) ?? false,
     holds: (s) => {
       if (s.harness !== "claude") return false;
       if (s.node === identity.id) return sessions.bypasses(s.id) === true && !sessions.acceptsInbound(s.id);
@@ -1881,6 +1914,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     places: () => workspaces.list().map((w) => ({ node: w.node, path: w.path, name: w.name })),
     platformOf,
     deliver: (s, text, info) => deliverAnywhere(s, text, info),
+    closedPinned: () => pinsRef?.closed() ?? [],
+    wakesPeople: () => pinsRef?.wakes("people") ?? false,
+    wake: (id) => (pinsRef ? pinsRef.wake(id) : Promise.reject(new RpcError("unavailable", "no pinned agents here"))),
     focus: focusLive,
     groups: () => groupsLive,
     files: () => (routesHere() ? peerFilesLive : undefined),
@@ -2144,6 +2180,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     ...connectionMethods({ connections: () => connections }),
     ...groupMethods({ groups: () => (routesHere() ? groupsLive : undefined), focus: () => (routesHere() ? focusLive : undefined) }),
     ...leaderMethods({ leaders: () => (routesHere() ? leadersLive : undefined) }),
+    ...pinMethods({ pins: () => (routesHere() ? pinsLive : undefined) }),
     ...talkMethods({ talk: () => talkHere() }),
     ...teammateMethods({ teammates: () => (routesHere() ? teammatesLive : undefined) }),
     ...teamMethods({ teams: () => (routesHere() ? teamsRun : undefined) }),
@@ -2167,6 +2204,28 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
         notesLive.noteSent(p.id, r.ref);
       }
       return r;
+    },
+  };
+  // A pinned agent that is closed is turned back on before the user's words go to it, and a send
+  // that says `wake` turns any closed session back on that can be: the app's Send to a closed
+  // agent, and the door a script uses to start one and message it in one request (`session.wake`
+  // starts one alone). On the primary, before the words are routed to the session's machine.
+  const sendNoting = methods["session.send"]!;
+  methods["session.send"] = {
+    ...sendNoting,
+    handler: async (p, ctx) => {
+      const { wake, ...words } = p;
+      const closed = routesHere() && !knownSessions().some((s) => s.id === p.id) && (wake === true || pinsLive.pinned(p.id));
+      const woke = closed ? await pinsLive.wake(p.id) : false;
+      const r = await sendNoting.handler(words, ctx);
+      return woke ? { ...r, woke: true } : r;
+    },
+  };
+  methods["session.wake"] = {
+    target: (p) => p.id,
+    handler: async (p) => {
+      if (!routesHere()) throw new RpcError("unavailable", "closed agents are turned back on by the primary");
+      return { id: p.id, woke: await pinsLive.wake(p.id, p.node !== undefined ? { node: p.node } : {}) };
     },
   };
   const signals = { ...chatSignals({ activity }), ...voiceSignals({ voice, speech: deliver }), ...terminalSignals({ ...(terminalStreams ? { streams: terminalStreams } : {}), remote: nodes.remoteTerminals }), ...directSignals({ clients: directClients }), ...pipeSignals({ pipes }) };
@@ -2516,6 +2575,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     focus: focusLive,
     groups: groupsLive,
     leaders: leadersLive,
+    pins: pinsLive,
     tracker: trackerLive,
     notes: notesLive,
     webTabs,
@@ -2584,6 +2644,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       uploads.stop();
       reportsLive.stop();
       leadersLive.stop();
+      pinsLive.stop();
       trackerLive.stop();
       notesLive.stop();
       focusLive.stop();

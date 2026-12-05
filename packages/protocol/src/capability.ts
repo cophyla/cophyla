@@ -404,6 +404,8 @@ export const SendResult = z.object({
   fallback: z.string().optional(),
   /** With `agent.more`: the messages left out, as the user did not let them in, and why. */
   dropped: z.array(z.object({ messageId: AgentMessageId, why: z.string() })).optional(),
+  /** The session was closed, and was turned back on for the message (a pinned agent, or a send that asked to `wake` it). */
+  woke: z.literal(true).optional(),
 });
 export type SendResult = z.infer<typeof SendResult>;
 

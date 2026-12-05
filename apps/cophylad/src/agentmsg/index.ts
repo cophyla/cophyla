@@ -81,6 +81,22 @@ export interface AgentSessions extends CallerLookup {
   acceptsInbound(id: string): boolean;
 }
 
+/**
+ * The pinned agents, on the node that routes: the closed ones are listed and named beside the
+ * live ones, and a message to one turns it back on when its sender may.
+ */
+export interface AgentPins {
+  /** The pinned agents closed now, as last seen, marked ended. */
+  closed(): Session[];
+  pinned(id: string): boolean;
+  /** Whether a message from `by` turns a closed one back on. */
+  wakes(by: "lead" | "agent" | "people" | "group" | "user"): boolean;
+  /** Why another agent's message does not, for the sender. */
+  refusal(name: string): string;
+  /** Turns a closed one back on, and waits until it is up. */
+  wake(id: string): Promise<boolean>;
+}
+
 /** What it needs of the cluster. */
 export interface AgentCluster {
   /** Whether this node routes agents' messages itself: it is the primary, or in no cluster. */
@@ -133,6 +149,8 @@ export interface AgentMessagesDeps {
   talk?: () => TalkLog | undefined;
   /** The notes agents leave the user (`notify_user`), on the node that routes. */
   notes?: () => Notes | undefined;
+  /** The pinned agents, on the node that routes. */
+  pins?: () => AgentPins | undefined;
   /** How long a tool call waits for what it started before it answers and tells the outcome later. */
   toolWaitMs?: number;
   now?: () => number;
@@ -641,6 +659,14 @@ export class AgentMessages {
       seen.add(s.id);
       entries.push({ session: s, nodeName: node?.name ?? s.node });
     }
+    // the pinned agents that are closed: named and messaged as ever, a message turning one back on
+    for (const s of this.deps.pins?.()?.closed() ?? []) {
+      if (seen.has(s.id)) continue;
+      const node = s.node === self.id ? "self" : nodes.get(s.node);
+      if (!eligible({ ...s, status: "idle" }, node)) continue;
+      seen.add(s.id);
+      entries.push({ session: s, nodeName: node === "self" ? self.name : (node?.name ?? s.node) });
+    }
     const d = directory(entries, (id) => this.known.get(id)?.forms);
     for (const e of d.entries) {
       const a = d.aliases.get(e.session.id);
@@ -667,6 +693,7 @@ export class AgentMessages {
       const d = this.directory();
       const focus = this.deps.focus?.();
       const leaders = this.deps.leaders?.();
+      const pins = this.deps.pins?.();
       return d.entries
         .filter((e) => e.session.id !== caller.id)
         .map((e) => {
@@ -675,6 +702,7 @@ export class AgentMessages {
           if (f) row = { ...row, focus: f };
           const lead = leaders?.route(caller.id, e.session);
           if (lead && "lead" in lead) row = { ...row, led: true, ...(e.session.ask ? { ask: e.session.ask } : {}) };
+          if (pins?.pinned(e.session.id)) row = { ...row, pinned: true, ...(e.session.status === "ended" ? { wakes: lead !== undefined || pins.wakes("agent") } : {}) };
           return row;
         });
     });
@@ -722,7 +750,7 @@ export class AgentMessages {
       const away = this.offline(p.to);
       throw away !== undefined ? new RpcError("unavailable", `${away} is offline; not sent`) : new RpcError("not_found", found.error);
     }
-    const target = found;
+    let target = found;
     if (target.session.id === caller.id) throw new RpcError("invalid", "that is this session: send_message reaches another one");
     const from = agentRef(d, fromEntry);
     const to = agentRef(d, target);
@@ -739,6 +767,9 @@ export class AgentMessages {
     }
     const why = this.limits.check(caller.id, target.session.id, to.alias, p.text, hops);
     if (why) throw new RpcError("denied", why);
+    // a pinned agent that is closed: turned back on for a leader's message, and for another
+    // agent's as the user's settings say; refused with why otherwise
+    if (target.session.status === "ended") target = await this.woken(target, lead !== undefined ? "lead" : "agent", to.alias);
     if (target.session.node !== this.deps.self().id && !this.deps.cluster.linked(target.session.node)) throw new RpcError("unavailable", `${to.nodeName} is offline; not sent`);
     const id = newId("agentMessage");
     this.limits.record(id, caller.id, target.session.id, p.text, hops);
@@ -1349,6 +1380,28 @@ export class AgentMessages {
   setAccept(on: boolean): void {
     if (!this.deps.accept) throw new RpcError("unsupported", "this node has no Claude profiles to set");
     this.deps.accept(on);
+  }
+
+  /**
+   * A closed pinned agent turned back on for a message from `by`, as the live entry it is then:
+   * refused with why when the user's settings keep it closed to the sender.
+   */
+  private async woken(e: DirectoryEntry, by: "lead" | "agent", alias: string): Promise<DirectoryEntry> {
+    const pins = this.deps.pins?.();
+    if (!pins?.pinned(e.session.id)) throw new RpcError("not_found", `${alias} has ended; not sent`);
+    if (!pins.wakes(by)) throw new RpcError("denied", pins.refusal(alias));
+    await pins.wake(e.session.id);
+    const live = this.liveSession(e.session.id);
+    if (!live) throw new RpcError("unavailable", `${alias} was turned back on, but is not up yet; not sent`);
+    this.log.info("a closed pinned agent turned back on for a message", { session: e.session.id, by });
+    return { ...e, session: live };
+  }
+
+  /** A live session of the cluster's, by id: this node's own, or a linked node's mirrored. */
+  private liveSession(id: string): Session | undefined {
+    const own = this.deps.sessions.get(id);
+    if (own && own.status !== "ended") return own;
+    return this.deps.cluster.mirrorSessions().find((s) => s.id === id && s.status !== "ended");
   }
 
   private nameOf(node: string): string {

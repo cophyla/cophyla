@@ -13535,3 +13535,260 @@ button:disabled {
   color: var(--muted);
   font-size: 12.5px;
 }
+
+/* --- Pinned agents (pinview.ts) ------------------------------------------------------------------ */
+
+/* Pin, in a session's head beside Track: Track's look, the pin filled once it is pinned. */
+.pin-control {
+  position: relative;
+  display: inline-flex;
+}
+
+.pin-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pin-start svg {
+  width: 13px;
+  height: 13px;
+}
+
+.pin-start[aria-pressed="true"] {
+  color: var(--cophyla-ink);
+}
+
+.pin-start[aria-pressed="true"] svg path:first-child {
+  fill: currentColor;
+}
+
+.pin-start:hover:not(:disabled),
+.pin-start[aria-expanded="true"] {
+  border-color: var(--cophyla);
+  color: var(--cophyla-ink);
+}
+
+.pin-start:disabled {
+  opacity: 0.55;
+}
+
+.session-head[data-open="false"] .pin-start {
+  padding: 1px 7px;
+  font-size: 12px;
+}
+
+.session-head:has(.pin-menu:not([hidden])) {
+  z-index: 15;
+}
+
+/* Its menu: Lead's list's look, narrower. */
+.pin-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 10px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+  white-space: normal;
+  cursor: default;
+}
+
+.pin-menu-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.pin-menu-label {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pin-auto {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pin-auto-choice {
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pin-auto-choice:hover:not(:disabled) {
+  background: var(--raised);
+}
+
+.pin-auto-choice[aria-checked="true"] {
+  border-color: var(--cophyla);
+  color: var(--cophyla-ink);
+}
+
+.pin-auto-choice[aria-checked="true"]::before {
+  content: "✓ ";
+}
+
+.pin-menu-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pin-error {
+  margin: 0;
+  color: var(--rust);
+  font-size: 12px;
+}
+
+.pin-remove {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.pin-remove:hover:not(:disabled) {
+  border-color: var(--cophyla);
+  color: var(--cophyla-ink);
+}
+
+/* Under a closed pinned agent's head: closed, and Turn on. */
+.pin-closed {
+  flex: 0 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.pin-closed svg {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  color: var(--cophyla-ink);
+}
+
+.pin-closed-words {
+  flex: 1 1 auto;
+}
+
+.pin-wake {
+  flex: 0 0 auto;
+  padding: 2px 12px;
+  border: 1px solid var(--cophyla);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cophyla-ink);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.pin-wake:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* A pinned agent's tab: a small pin after its name; a closed one's dimmed. */
+.tab-pin {
+  flex: 0 0 auto;
+  display: inline-flex;
+  margin-left: 4px;
+  color: var(--faint);
+}
+
+.tab-pin svg {
+  width: 11px;
+  height: 11px;
+}
+
+.tab[data-closed="1"] .tab-title,
+.tab[data-closed="1"] .agent-icon {
+  opacity: 0.5;
+}
+
+.tab[data-closed="1"] .tab-title {
+  font-style: italic;
+}
+
+/* Over the rail's folders: which agents it lists. */
+.rail-show {
+  display: flex;
+  gap: 2px;
+  margin: 2px 8px 6px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.rail-show-choice {
+  flex: 1 1 0;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rail-show-choice:hover {
+  color: var(--ink);
+}
+
+.rail-show-choice[aria-pressed="true"] {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+/* New terminal's menu: the closed pinned agents, over the places. */
+.new-terminal-pins {
+  margin-bottom: 6px;
+}
+
+.new-terminal-pin svg {
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+  margin-right: 6px;
+  color: var(--cophyla-ink);
+}

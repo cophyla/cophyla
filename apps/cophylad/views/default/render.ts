@@ -87,6 +87,8 @@ import { createTeamsSection, createWaiting, renderTeamsSection, renderWaiting } 
 import type { TeamUi } from "./teamview.ts";
 import { createLeadControl, createLeaderChip, createLedChip, createTabLead, updateChatLeadChip, updateLeadChips, updateLeadControl, updateTabLead } from "./leadview.ts";
 import type { LeadPop } from "./leadview.ts";
+import { closedPin, pinUnread } from "./pinmodel.ts";
+import { createClosedBar, createPinControl, createPinRows, createRailShow, updateClosedBar, updatePinControl, updatePinRows, updateRailShow, updateTabPin } from "./pinview.ts";
 import { createModeCount, createTalkPane, renderTalkPane, updateModeCount } from "./talkview.ts";
 import type { TalkUi } from "./talkview.ts";
 import { tabAsks } from "./trackmodel.ts";
@@ -138,6 +140,12 @@ export interface UiState {
   chatFiles: ChatFilesUi;
   /** Lead's list, open under a speaker's Lead: the session's, or the chat's (leadview.ts). */
   lead?: LeadPop;
+  /** The pinned agent whose Pin menu is open (pinview.ts). */
+  pinMenu?: string;
+  /** The session a pin request is on its way for: its controls wait. */
+  pinBusy?: string;
+  /** Why the last pin request about a session, or its Turn on, failed. */
+  pinError?: { session: string; text: string; wake?: boolean };
   /** What the user chose a session's pane to show; its terminal, when it runs in one, until they choose (`paneMode`). */
   modes: Map<string, PaneMode>;
   /** What the dock shows of a session's dialog: its native panel (the default), or the terminal the user chose (`dialogNative`). */
@@ -782,7 +790,7 @@ function updateTab(tab: HTMLElement, card: SessionCard, state: ViewState, ui: Ui
         : TONE_WORD[tone];
   const asks = tabAsks(state, s.id, ui.track.seen.get(s.id));
   const notes = openNotesOf(state, s.id);
-  setData(icon, "unread", asks?.unread || notes.length > 0 ? "1" : "");
+  setData(icon, "unread", asks?.unread || notes.length > 0 || (s.status === "ended" && pinUnread(state, s.id)) ? "1" : "");
   const count = tab.querySelector<HTMLElement>(".tab-asks")!;
   setHidden(count, asks === undefined);
   let askWords = "";
@@ -794,13 +802,15 @@ function updateTab(tab: HTMLElement, card: SessionCard, state: ViewState, ui: Ui
     count.setAttribute("aria-label", askWords);
   }
   const noteWords = notes.length === 0 ? "" : notes.length === 1 ? ", a note for you" : `, ${notes.length} notes for you`;
-  const words = `${s.harness}${where}, ${toneWord}${asks?.unread ? ", an answer to read" : ""}${noteWords}`;
+  const closedNow = s.status === "ended";
+  const words = `${s.harness}${where}, ${closedNow ? "closed" : toneWord}${asks?.unread || (closedNow && pinUnread(state, s.id)) ? ", an answer to read" : ""}${noteWords}`;
   icon.setAttribute("aria-label", words);
   setText(tab.querySelector(".tab-title")!, sessionLabel(s));
   const ws = workspaceName(state, s);
   const focus = updateTabFocus(tab, state, s.id);
   const leads = updateTabLead(tab, state, s.id);
-  tab.title = `${words}\n${ws ? `${ws}: ` : ""}${s.cwd}${leads ? `\n${leads}` : ""}${focus ? `\n${focus}` : ""}${askWords ? `\n${askWords}` : ""}`;
+  const pinned = updateTabPin(tab, s, state);
+  tab.title = `${pinned ? `${pinned}\n` : ""}${words}\n${ws ? `${ws}: ` : ""}${s.cwd}${leads ? `\n${leads}` : ""}${focus ? `\n${focus}` : ""}${askWords ? `\n${askWords}` : ""}`;
 }
 
 /**
@@ -2135,7 +2145,8 @@ function renderTabs(root: HTMLElement, state: ViewState, ui: UiState): void {
     places.id = "new-terminal-places";
     places.setAttribute("role", "listbox");
     places.setAttribute("aria-label", "Places");
-    menu.append(filter, el("p", "new-terminal-loading", "Loading workspaces…"), el("p", "new-terminal-note"), places, createFolderPicker());
+    // The pinned agents that are closed, over the places: a press turns one back on.
+    menu.append(filter, createPinRows(), el("p", "new-terminal-loading", "Loading workspaces…"), el("p", "new-terminal-note"), places, createFolderPicker());
     // The notes agents left the user, before ⋮: how many are open, and a press drops their list.
     top.append(chat, newTerminal, createBell("rail-bell"), more, moreMenu, menu);
     const list = el("div", "tab-sessions");
@@ -2155,7 +2166,7 @@ function renderTabs(root: HTMLElement, state: ViewState, ui: UiState): void {
     transfersClear.title = "Take every transfer that ended off the list: the ones that landed, failed or were cancelled";
     transfersHead.append(transfersName, transfersClear);
     transfers.append(transfersHead, el("div", "transfer-list"));
-    list.append(el("div", "tab-groups"), el("p", "tabs-empty", "Start Claude Code, Codex or Muse in a terminal and it appears here."), createTeamsSection(), createGroupsHeading(), terminals, transfers);
+    list.append(createRailShow(), el("div", "tab-groups"), el("p", "tabs-empty", "Start Claude Code, Codex or Muse in a terminal and it appears here."), createTeamsSection(), createGroupsHeading(), terminals, transfers);
     // Under the sessions, a glance at the machines, the usage and the phones, and the way into Devices.
     const cards = createStatus();
     // While an agent's tab is selected they are the Status tab, beside its folder's files.
@@ -2207,7 +2218,8 @@ function renderTabs(root: HTMLElement, state: ViewState, ui: UiState): void {
 
   const canTerminal = state.scopes.includes("terminal");
   // An agent CLI waiting for its first prompt stands with the sessions in its folder.
-  const groups = selectGroups(state, canTerminal ? selectWaitingAgents(state) : []);
+  updateRailShow(root.querySelector<HTMLElement>(".rail-show")!, state);
+  const groups = selectGroups(state, canTerminal ? selectWaitingAgents(state) : [], ui.selected);
   // A group chat stands under the folder its home names; a team's own chat, and a team's group no
   // folder here holds, under the team; else under Groups.
   const chats = placeGroupChats(state, groups);
@@ -3141,6 +3153,9 @@ function renderNewTerminal(root: HTMLElement, state: ViewState, ui: UiState, can
   setHidden(note, browsing || m.error === undefined);
   const placesNode = menu.querySelector<HTMLElement>(".new-terminal-places")!;
   setHidden(placesNode, browsing);
+  const pinRows = menu.querySelector<HTMLElement>(".new-terminal-pins")!;
+  if (browsing) setHidden(pinRows, true);
+  else updatePinRows(pinRows, state, m.filter ?? "", sessionLabel, (s) => (several ? state.nodes.get(s.node)?.name : undefined));
   const sections = m.workspaces ? placeRows(state, m.workspaces, m.filter ?? "") : [];
   const count = sections.reduce((n, s) => n + s.places.length, 0);
   const active = count === 0 ? -1 : Math.min(Math.max(m.active ?? 0, 0), count - 1);
@@ -3356,11 +3371,11 @@ function createPane(): HTMLElement {
   // Web: the session's web tabs beside its pane, or a new one, where the desktop app opens them.
   const web = actionButton("session-web", "Web", "session-web");
   web.title = "Show this agent's web tabs beside it, or open one: its Playwright drives them";
-  actions.append(modes, chatScaleControl(), el("span", "session-term-slot"), createTrackToggle(), web, connect, createLeadControl(), kill);
+  actions.append(modes, chatScaleControl(), el("span", "session-term-slot"), createPinControl(), createTrackToggle(), web, connect, createLeadControl(), kill);
   // The other people's agents this session is joined to, when it is: a press opens its Connect panel.
   const links = actionButton("session-links", "", "session-connect-show");
   // Beside them, what it leads while it leads, and the leaders that speak to it.
-  head.append(fold, chip, links, createLeaderChip(), createLedChip(), el("span", "session-intent"), el("span", "session-workspace"), el("span", "session-cwd"), el("span", "session-stats"), actions, copied, createSessionFocus(), createHeadConnect(), createTrackStrip(), createNotesStrip());
+  head.append(fold, chip, links, createLeaderChip(), createLedChip(), el("span", "session-intent"), el("span", "session-workspace"), el("span", "session-cwd"), el("span", "session-stats"), actions, copied, createClosedBar(), createSessionFocus(), createHeadConnect(), createTrackStrip(), createNotesStrip());
   const body = el("div", "session-body");
   const earlier = el("button", "earlier", "Load history");
   earlier.type = "button";
@@ -3414,6 +3429,8 @@ function updatePane(node: HTMLElement, card: SessionCard, state: ViewState, ui: 
   setText(web, webCount > 0 ? `Web ${webCount}` : "Web");
   web.setAttribute("aria-pressed", webShown(ui.web, s.id) ? "true" : "false");
   updateKill(node.querySelector<HTMLElement>(".session-kill")!, s, state, ui);
+  updatePinControl(node.querySelector<HTMLElement>(".session-actions > .pin-control")!, s, state, ui);
+  updateClosedBar(node.querySelector<HTMLElement>(".pin-closed")!, s, state, ui);
   updateSessionFocus(node.querySelector<HTMLElement>(".session-focus")!, s, state, ui);
   updateHeadConnect(node, s, state, ui);
   const linked = sessionLinks(state, s.id);
@@ -4416,7 +4433,7 @@ function ensureEarlier(stream: HTMLElement, state: ViewState): void {
 }
 
 /** Lines drawn in the button's own colour. */
-function lineIcon(viewBox: string, paths: string[]): SVGSVGElement {
+export function lineIcon(viewBox: string, paths: string[]): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", viewBox);
   svg.setAttribute("aria-hidden", "true");
@@ -4968,9 +4985,11 @@ function renderSend(root: HTMLElement, state: ViewState, ui: UiState): void {
   setData(form, "session", s.id);
   const input = form.querySelector<HTMLTextAreaElement>(".send-text")!;
   if (switched || (document.activeElement !== input && input.value !== card.draft)) input.value = card.draft;
-  const canSend = state.connected && s.status !== "ended";
+  // a pinned agent that is closed takes a message, which turns it back on first
+  const asleep = closedPin(state, s) && state.scopes.includes("sessions:write");
+  const canSend = state.connected && (s.status !== "ended" || asleep);
   input.disabled = !canSend;
-  input.placeholder = canSend ? `Message ${s.harness}` : s.status === "ended" ? "This session has ended" : "Waiting for cophylad";
+  input.placeholder = !canSend ? (!state.connected ? "Waiting for cophylad" : "This session has ended") : asleep ? `Message ${s.harness}: it turns back on first` : `Message ${s.harness}`;
   // After the placeholder: an empty field is sized by it.
   fitField(input);
   form.querySelector<HTMLButtonElement>(".send-button")!.disabled = !canSend;

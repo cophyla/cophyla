@@ -530,6 +530,10 @@ export const AgentListing = AgentRef.extend({
   led: z.literal(true).optional(),
   /** On a row the caller leads: the ask open in it now, which the caller may answer as the user (`answer_ask`). */
   ask: AskId.optional(),
+  /** The user pinned it: it is listed while closed (`status` `ended`), and a message may turn it back on. */
+  pinned: z.literal(true).optional(),
+  /** On a closed pinned row: whether the caller's message turns it back on; false when the user's settings keep it closed to the caller. */
+  wakes: z.boolean().optional(),
 });
 export type AgentListing = z.infer<typeof AgentListing>;
 
@@ -555,6 +559,57 @@ export const Leader = z.object({
   since: Timestamp,
 });
 export type Leader = z.infer<typeof Leader>;
+
+/** The most agents the user may pin. */
+export const PINS_MAX = 500;
+/** How long a pinned agent idles before it closes itself, unless the user picked another time: Claude's prompt cache lasts an hour, and keeping a session up past it saves nothing. */
+export const PIN_IDLE_DEFAULT_MINUTES = 60;
+export const PIN_IDLE_MIN_MINUTES = 5;
+export const PIN_IDLE_MAX_MINUTES = 7 * 24 * 60;
+
+/**
+ * A pinned agent: one of the user's sessions kept for the long term. It may be closed and still
+ * be listed, read and messaged by its name: the user's own message, a leader's, a group tag
+ * (and, as the settings say, another agent's) turns it back on where it last ran, under the
+ * profile and in the mode it last had, and the message goes once it is up. The primary keeps
+ * them, keyed by the cophylad session id, which a `/clear` and a reopen keep; only the user's
+ * clients pin and unpin.
+ */
+export const Pin = z.object({
+  session: SessionId,
+  /** The machine it runs on, which a closed one is turned back on at. */
+  node: NodeId,
+  since: Timestamp,
+  /**
+   * The session as it was last seen, for listing and showing a closed one, which no machine
+   * lists among its sessions: `status` `ended` while it is closed. Its `name` is kept, so a closed
+   * one is still found by the name it last had after a restart, when no registry names it.
+   */
+  last: Session.omit({ summary: true, tags: true, subagents: true, dialog: true }),
+  /** Whether it closes itself once idle, over the settings' `autoClose`, which it follows when absent. */
+  autoClose: z.boolean().optional(),
+  /** When it last closed itself for idling: the app says so. Gone once it runs again. */
+  idleClosed: Timestamp.optional(),
+  /** When it last finished work the user has not looked at since (`pin.read` clears it): what keeps a closed one in the rail's unread filter. */
+  unread: Timestamp.optional(),
+});
+export type Pin = z.infer<typeof Pin>;
+
+/**
+ * The pinned agents' settings: whether a pinned agent closes itself after `idleMinutes` with
+ * nothing to do (no turn running, nothing waiting on the user or its own shells), and which
+ * messages turn a closed one back on beyond the user's own, a leader's and a group's tag, which
+ * always do: another of the user's agents' (`wakeOnAgents`), and another person's agent's, on a
+ * connection or a teammate's (`wakeOnPeople`). A message that does not wake it is refused, and
+ * the sender told why.
+ */
+export const PinsSettings = z.object({
+  autoClose: z.boolean(),
+  idleMinutes: z.number().int().min(PIN_IDLE_MIN_MINUTES).max(PIN_IDLE_MAX_MINUTES),
+  wakeOnAgents: z.boolean(),
+  wakeOnPeople: z.boolean(),
+});
+export type PinsSettings = z.infer<typeof PinsSettings>;
 
 /**
  * One of the user's machines as `list_agents` names it for `send_file`: whether it is

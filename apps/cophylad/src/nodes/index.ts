@@ -214,6 +214,8 @@ export interface NodesDeps {
   agents?: () => Pick<AgentMessages, "upwardRequest" | "setAccept"> | undefined;
   /** How the chat's message reaches a session it leads, from the leaders this node keeps as the primary. */
   chatLead?: (session: string) => { lead: true } | { fallback: string } | undefined;
+  /** The machine a pinned session runs on: where one that is closed, and so left the mirror, is routed. */
+  pinnedNode?: (session: string) => string | undefined;
   /** Files of other people's a secondary's transfer reads through this primary. */
   peerFiles?: () => PeerFileServe | undefined;
   now?: () => number;
@@ -944,11 +946,17 @@ export class Nodes {
     workspace: (id) => this.deps.workspaces.get(id) ?? this.mirror.workspaces().find((w) => w.id === id),
   });
 
+  /** A closed pinned session's machine, when it is another one: an ended session leaves the mirror, its pin does not. */
+  private pinnedElsewhere(id: string): string | undefined {
+    const n = this.deps.pinnedNode?.(id);
+    return n !== undefined && n !== this.deps.identity.id ? n : undefined;
+  }
+
   /** The forwarder's view of this module. What this node holds itself is routed here, whatever a mirror claims. */
   get forwardHost(): ForwardHost {
     return {
       selfId: () => this.deps.identity.id,
-      ownerOfSession: (id) => (this.isLocal("session", id) ? undefined : this.mirror.ownerOfSession(id)),
+      ownerOfSession: (id) => (this.isLocal("session", id) ? undefined : (this.mirror.ownerOfSession(id) ?? this.pinnedElsewhere(id))),
       ownerOfAsk: (id) => (this.isLocal("ask", id) ? undefined : this.mirror.ownerOfAsk(id)),
       ownerOfWorkspace: (id) => (this.isLocal("workspace", id) ? undefined : this.mirror.ownerOfWorkspace(id)),
       ownerOfTerminal: (id) => (this.isLocal("terminal", id) ? undefined : this.mirror.ownerOfTerminal(id)),

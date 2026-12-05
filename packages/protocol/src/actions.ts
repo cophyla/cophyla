@@ -37,6 +37,7 @@ export const actions = {
   "session.closed": { risk: "read" },
   // Starts a program, as a spawn does, though nothing is typed into it.
   "session.reopen": { risk: "exec" },
+  "session.wake": { risk: "exec" },
   // `exec` at most: `sessionModeRisk` says which a given mode is.
   "session.mode": { risk: "exec" },
   "session.models": { risk: "read" },
@@ -264,6 +265,13 @@ export const actions = {
   "lead.list": { risk: "read" },
   "lead.set": { risk: "write" },
   "lead.remove": { risk: "write" },
+  // Pinned agents: sessions kept for the long term, which a message turns back on once closed.
+  "pin.list": { risk: "read" },
+  "pin.set": { risk: "write" },
+  "pin.read": { risk: "write" },
+  "pin.remove": { risk: "write" },
+  "pins.get": { risk: "read" },
+  "pins.set": { risk: "write" },
   "agent.lead": { risk: "exec" },
   "agent.answer": { risk: "exec" },
   // Teammates: the app's requests; `teammate.send` an agent's message to a teammate's agent,

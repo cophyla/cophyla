@@ -176,6 +176,13 @@ export interface GroupsDeps {
   place: (s: Session) => { workspace?: string; path: string };
   /** Delivers into a session wherever it is, past focus; `quiet`: by the session's next hook while it works (`session.send`'s `agent.quiet`). */
   deliver: (s: Session, text: string, info: EnvelopeInfo, opts?: { quiet?: boolean }) => Promise<unknown>;
+  /**
+   * Turns a closed pinned agent back on for a tag: undefined when it is not one. Once it is back
+   * it is told of the tag as any agent that comes back is (`backAgain`).
+   */
+  wake?: (session: string) => Promise<boolean> | undefined;
+  /** Whether a session is a pinned agent, which a tag turns back on when it is closed. */
+  pinned?: (session: string) => boolean;
   /** Whether a session holds cophyla's messages in its own terminal: Claude, without prompts, the bypass switch off. */
   holds: (s: Session) => boolean;
   linked: (node: string) => boolean;
@@ -1367,7 +1374,11 @@ export class Groups {
       }
       if (p.from.kind !== "cophyla" && p.from.key === m.key) continue;
       const s = this.session(m.session);
-      if (!s || s.status === "ended") continue;
+      if (!s || s.status === "ended") {
+        // a pinned agent that is closed: a tag turns it back on, and it is told of the tag once it is back
+        if (tagged && m.session) this.wakeFor(g, m.session);
+        continue;
+      }
       if (tagged) {
         if (this.deps.focus.noteGroup(s.id, g, "tag")) continue;
         await this.notice(g.id, m.key, p.n, false);
@@ -1688,6 +1699,7 @@ export class Groups {
     const told: string[] = [];
     const focused: string[] = [];
     const gone: string[] = [];
+    const waking: string[] = [];
     const names = this.deps.names();
     for (const m of g.members) {
       if (p.from.kind !== "cophyla" && m.key === p.from.key) continue;
@@ -1700,15 +1712,17 @@ export class Groups {
       const mine = this.mine(m);
       const s = mine ? this.session(m.session) : undefined;
       const f = mine ? this.deps.focus.get(m.session!) : m.focus;
-      if ((mine && (!s || s.status === "ended")) || (!mine && m.gone)) gone.push(h);
+      if (mine && (!s || s.status === "ended") && m.session !== undefined && this.deps.pinned?.(m.session)) waking.push(h);
+      else if ((mine && (!s || s.status === "ended")) || (!mine && m.gone)) gone.push(h);
       else if (f) focused.push(`${h} is in focus for ${minutesLeft(f.until, this.now())} more (${f.reason}) and is told when it comes out`);
       else told.push(h);
     }
     const parts = [`Posted in #${g.name} as post ${p.n} (${p.id}).`];
     if (told.length > 0) parts.push(`Told: ${told.join(", ")}.`);
     if (focused.length > 0) parts.push(`${focused.join("; ")}.`);
+    if (waking.length > 0) parts.push(`Closed, and turning back on to be told: ${waking.join(", ")}.`);
     if (gone.length > 0) parts.push(`Not told, their sessions have ended: ${gone.join(", ")}.`);
-    if (told.length === 0 && focused.length === 0 && gone.length === 0) {
+    if (told.length === 0 && focused.length === 0 && gone.length === 0 && waking.length === 0) {
       // only the agents told of every post get it; an asker that tagged no one may wait for nothing
       const hear: string[] = [];
       for (const m of g.members) {
@@ -2144,6 +2158,14 @@ export class Groups {
       }
       if (!ended && plainIdle(s) && (m.notify ?? g.notify) === "all") this.gatherSoon(g.id, key, 0);
     }
+  }
+
+  /** A closed pinned agent tagged in `g`, turned back on: what fails is logged, the tag waiting unread for it. */
+  private wakeFor(g: GroupRow, session: string): void {
+    const woke = this.deps.wake?.(session);
+    if (!woke) return;
+    this.log.info("a closed pinned agent tagged in a group: turning it back on", { group: g.id, session });
+    woke.catch((e: unknown) => this.log.warn("a tagged pinned agent did not come back", { group: g.id, session, error: e instanceof Error ? e.message : String(e) }));
   }
 
   /** An agent resumed: told once of the tags it has not read. */

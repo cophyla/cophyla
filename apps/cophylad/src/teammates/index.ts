@@ -130,6 +130,14 @@ export interface TeammatesDeps {
   platformOf: (node: string) => PathPlatform;
   /** Delivers into a session wherever it is, past focus. */
   deliver: (s: Session, text: string, info: EnvelopeInfo) => Promise<{ status: "queued" | "held" }>;
+  /**
+   * The pinned agents that are closed now, which a teammate's agent may message when the user lets
+   * other people's agents turn one back on (`wakesPeople`): listed and found as the open ones are,
+   * turned back on by `wake` before the message goes.
+   */
+  closedPinned?: () => Session[];
+  wakesPeople?: () => boolean;
+  wake?: (session: string) => Promise<boolean>;
   focus: Focuses;
   groups: () => Groups | undefined;
   /** Files between this side and its teammates, on the primary. */
@@ -540,8 +548,15 @@ export class Teammates {
   }
 
   /** Whether an agent of this side is open to `row`'s side now. */
+  /** The pinned agents that are closed and may be turned back on by another person's agent: none unless the user lets them. */
+  private wakeable(): Session[] {
+    return this.deps.wakesPeople?.() ? (this.deps.closedPinned?.() ?? []) : [];
+  }
+
   private openWith(row: TeammateRow, s: Session): boolean {
-    if (s.status === "ended" || s.role === "assistant") return false;
+    if (s.role === "assistant") return false;
+    // a closed one is open only as a pinned agent a message may turn back on
+    if (s.status === "ended" && !this.wakeable().some((x) => x.id === s.id)) return false;
     return this.sharesOf(row).some((x) => this.opens(x.share, s));
   }
 
@@ -584,8 +599,10 @@ export class Teammates {
     const agents: TeamAgent[] = [];
     const closed: TeamClosedAgent[] = [];
     const joined = new Set((row.connections ?? []).filter((c) => c.state === "active").map((c) => c.session));
-    for (const s of this.deps.sessions()) {
-      if (s.status === "ended" || s.role === "assistant") continue;
+    const live = this.deps.sessions();
+    const ids = new Set(live.map((s) => s.id));
+    for (const s of [...live, ...this.wakeable().filter((x) => !ids.has(x.id))]) {
+      if (s.role === "assistant" || (s.status === "ended" && !this.wakeable().some((x) => x.id === s.id))) continue;
       const alias = names.get(s.id)?.alias;
       if (!alias) continue;
       const p = this.placeOf(s);
@@ -1329,9 +1346,10 @@ export class Teammates {
     let seen = this.seen.get(row.id);
     if (!seen) this.seen.set(row.id, (seen = new Set()));
     if (seen.has(p.id)) return { status: "sent" };
-    const target = this.joinedFrom(row, p.toSession, p.from.session) ?? this.target(row, p.to, p.replyTo);
+    const found = this.joinedFrom(row, p.toSession, p.from.session) ?? this.target(row, p.to, p.replyTo);
     const seenIt = seen;
-    if (!target) throw new RpcError("not_found", `no agent called ${p.to} is open to you`);
+    if (!found) throw new RpcError("not_found", `no agent called ${p.to} is open to you`);
+    const target = found.status === "ended" ? await this.woken(found, p.to) : found;
     const remote = `R:${row.id}:${p.from.name}`;
     const local = `L:${row.id}:${target.id}`;
     const { hops } = this.limits.hops(remote, p.replyTo);
@@ -1373,12 +1391,23 @@ export class Teammates {
     return status;
   }
 
+  /** A closed pinned agent a teammate's agent messaged, turned back on: the live session it is then. */
+  private async woken(s: Session, name: string): Promise<Session> {
+    if (!this.deps.wake) throw new RpcError("not_found", `no agent called ${name} is open to you`);
+    this.log.info("a teammate's agent messaged a closed pinned agent: turning it back on", { session: s.id });
+    await this.deps.wake(s.id);
+    const live = this.deps.sessions().find((x) => x.id === s.id && x.status !== "ended");
+    if (!live) throw new RpcError("unavailable", `${name} is starting; send it again in a moment`);
+    return live;
+  }
+
   /** The agent of this side a teammate's message is for: an open one by its name, or the one that sent what it answers. */
   private target(row: TeammateRow, to: string, replyTo: string | undefined): Session | undefined {
     const names = this.deps.names();
     const key = to.trim().toLowerCase();
     const live = this.deps.sessions().filter((s) => s.status !== "ended" && s.role !== "assistant");
-    const byName = live.filter((s) => {
+    const ids = new Set(live.map((s) => s.id));
+    const byName = [...live, ...this.wakeable().filter((s) => !ids.has(s.id))].filter((s) => {
       const n = names.get(s.id);
       return n !== undefined && (n.alias.toLowerCase() === key || n.forms.includes(key) || s.id.toLowerCase() === key);
     });
@@ -1404,7 +1433,7 @@ export class Teammates {
     if (!to || !from) return undefined;
     const c = (row.connections ?? []).find((x) => x.state === "active" && x.session === to && x.agent.session === from);
     if (!c) return undefined;
-    return this.deps.sessions().find((s) => s.id === c.session && s.status !== "ended");
+    return this.deps.sessions().find((s) => s.id === c.session && s.status !== "ended") ?? this.wakeable().find((s) => s.id === c.session);
   }
 
   private alias(s: Session): string {

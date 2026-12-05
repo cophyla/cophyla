@@ -9,7 +9,9 @@
 //   "Tether (Cophyla) started sessions only", and the allowed and hidden folders (`scope.ts`);
 //   and under Asks, whether the tracker follows what the user asks every agent (`tracker.get`,
 //   set with `tracker.set`), each agent's own Track switch in its header over it; under
-//   Notes, whether agents may leave the user notes (`notes.get`, set with `notes.set`); and
+//   Notes, whether agents may leave the user notes (`notes.get`, set with `notes.set`); under
+//   Pinned agents, whether a pinned agent closes itself once idle and after how long, and
+//   which messages turn a closed one back on (`pins.get`, set with `pins.set`); and
 //   under Web tabs, on a host that opens them (the desktop app), where a link in an agent's
 //   chat opens (`webtabs.get`, set with `webtabs.set`).
 // - Accounts: per machine and harness, the usual account (Automatic, naming the profile
@@ -48,7 +50,7 @@
 // `SettingsModel` are DOM-free; the panel draws them with `ui.ts`. Its look is `settings.css`,
 // which each host page links.
 
-import type { NotesState, TrackerState, WebTabsLinks, WebTabsSettings } from "@cophyla/protocol";
+import type { NotesState, PinsSettings, TrackerState, WebTabsLinks, WebTabsSettings } from "@cophyla/protocol";
 import type { AssistantHarness, AssistantState, HarnessProfile, LaunchMode, Listener, ListenerKind, Node, ProfileLimits, ProviderKeyName, ProviderKeys, ProviderKeyState, SpeechLicence, SttEngineId, TtsEngineId, VoiceRoute, VoiceSettings as SpeechSettings } from "@cophyla/protocol";
 import { DEFAULT_RECORDING_SECONDS } from "@cophyla/protocol";
 import { HARNESS_NAMES, ScopeModel, scopeControls } from "./scope.ts";
@@ -777,6 +779,10 @@ export class SettingsModel {
   tracker?: TrackerState | null;
   trackerBusy = false;
   trackerNote = "";
+  /** The pinned agents' settings, once read; `null` from a node or a primary that has no pins. */
+  pins?: PinsSettings | null;
+  pinsBusy = false;
+  pinsNote = "";
   /** Whether agents may leave notes, once read; `null` from a node or a primary that has no notes. */
   notesSetting?: NotesState | null;
   notesBusy = false;
@@ -833,6 +839,31 @@ export class SettingsModel {
       this.tracker = null;
     }
     this.changed();
+  }
+
+  async loadPins(): Promise<void> {
+    try {
+      this.pins = await this.request<PinsSettings>("pins.get", {});
+    } catch {
+      this.pins = null;
+    }
+    this.changed();
+  }
+
+  /** Changes the pinned agents' settings named. */
+  async setPins(patch: Partial<PinsSettings>): Promise<void> {
+    if (!this.pins || Object.entries(patch).every(([k, v]) => this.pins![k as keyof PinsSettings] === v)) return;
+    this.pinsBusy = true;
+    this.changed();
+    try {
+      this.pins = await this.request<PinsSettings>("pins.set", patch);
+      this.pinsNote = "";
+    } catch (e) {
+      this.pinsNote = `It could not be changed: ${message(e)}`;
+    } finally {
+      this.pinsBusy = false;
+      this.changed();
+    }
   }
 
   async loadNotes(): Promise<void> {
@@ -1465,6 +1496,89 @@ function notesGroup(model: SettingsModel): HTMLElement | undefined {
   ]);
 }
 
+/** How long a pinned agent may idle before it closes itself, as the row offers it: an hour first, Claude's prompt cache's life. */
+export const PIN_IDLE_CHOICES: readonly number[] = [15, 30, 60, 120, 240, 480, 1440];
+
+/** `60` as an hour, `90` as 1 h 30 min. */
+export function idleWords(m: number): string {
+  if (m === 60) return "1 hour (Claude's prompt cache)";
+  if (m < 60) return `${m} minutes`;
+  const h = Math.floor(m / 60);
+  const rest = m % 60;
+  return rest === 0 ? `${h} hours` : `${h} h ${rest} min`;
+}
+
+export interface PinsRows {
+  autoClose: boolean;
+  autoHelp: string;
+  idle: string;
+  idleOptions: { value: string; label: string }[];
+  idleHelp: string;
+  agents: boolean;
+  agentsHelp: string;
+  people: boolean;
+  peopleHelp: string;
+  note?: string;
+  busy: boolean;
+}
+
+/** What the pinned agents' rows say, DOM-free: each switch, the time an idle one is given, and what each means. */
+export function pinsRows(s: PinsSettings, opts: { busy?: boolean; note?: string } = {}): PinsRows {
+  const minutes = [...new Set([...PIN_IDLE_CHOICES, s.idleMinutes])].sort((a, b) => a - b);
+  return {
+    autoClose: s.autoClose,
+    autoHelp: s.autoClose
+      ? "A pinned agent with nothing to do closes itself once it has idled the time below: no turn running, nothing waiting on you or on its own shells. Its chat stays in the list, and a message turns it back on. An agent's Pin menu can say otherwise for it."
+      : "Pinned agents stay open until you close them. An agent's Pin menu can have one close itself when idle.",
+    idle: String(s.idleMinutes),
+    idleOptions: minutes.map((m) => ({ value: String(m), label: idleWords(m) })),
+    idleHelp: "Claude's prompt cache lasts an hour: an agent kept up past it saves nothing, and only holds memory.",
+    agents: s.wakeOnAgents,
+    agentsHelp: s.wakeOnAgents
+      ? "A message from any of your agents turns a closed pinned agent back on."
+      : "A closed pinned agent is turned back on by your own messages, the agents that lead it and a tag in a group chat; another of your agents is told it is closed.",
+    people: s.wakeOnPeople,
+    peopleHelp: s.wakeOnPeople
+      ? "A teammate's agent that may message a pinned agent of yours turns it back on when it is closed."
+      : "Another person's agent is told a closed pinned agent is closed, and nothing is sent.",
+    ...(opts.note ? { note: opts.note } : {}),
+    busy: opts.busy === true,
+  };
+}
+
+function pinsGroup(model: SettingsModel): HTMLElement | undefined {
+  const s = model.pins;
+  if (!s) return undefined;
+  const r = pinsRows(s, { busy: model.pinsBusy, note: model.pinsNote });
+  return group("Pinned agents", [
+    row({
+      label: "Close pinned agents once idle",
+      help: r.autoHelp,
+      for: controlId("pins-auto"),
+      control: switchInput("pins-auto", "Close pinned agents once idle", r.autoClose, (on) => void model.setPins({ autoClose: on }), r.busy),
+    }),
+    row({
+      label: "Idle for",
+      help: r.idleHelp,
+      for: controlId("pins-idle"),
+      control: select("pins-idle", "How long a pinned agent idles before it closes itself", r.idle, r.idleOptions, (v) => void model.setPins({ idleMinutes: Number(v) }), r.busy),
+    }),
+    row({
+      label: "Your other agents' messages turn a closed one back on",
+      help: r.agentsHelp,
+      for: controlId("pins-agents"),
+      control: switchInput("pins-agents", "Your other agents' messages turn a closed pinned agent back on", r.agents, (on) => void model.setPins({ wakeOnAgents: on }), r.busy),
+    }),
+    row({
+      label: "Other people's agents' messages turn a closed one back on",
+      help: r.peopleHelp,
+      for: controlId("pins-people"),
+      control: switchInput("pins-people", "Other people's agents' messages turn a closed pinned agent back on", r.people, (on) => void model.setPins({ wakeOnPeople: on }), r.busy),
+      ...(r.note ? { note: r.note } : {}),
+    }),
+  ]);
+}
+
 /** Where a link in an agent's chat may open, as the Web tabs row offers it. */
 export const WEB_LINKS_CHOICES: readonly { value: WebTabsLinks; label: string }[] = [
   { value: "localhost", label: "A web tab beside it, for localhost links" },
@@ -1624,6 +1738,7 @@ export class SettingsPanel {
     void model.loadChat();
     void model.loadTracker();
     void model.loadNotes();
+    void model.loadPins();
     if (this.deps.webTabs) void model.loadWebTabs();
     void scope.load();
     if (this.page === "usage") void usage.load();
@@ -1763,7 +1878,7 @@ export class SettingsPanel {
     const scope = this.scope;
     if (!scope) return [];
     // after the sessions' own: Asks, Notes, then Web tabs where the host opens them
-    const extra = [trackerGroup(model), notesGroup(model), webTabsGroup(model)].filter((g): g is HTMLElement => g !== undefined);
+    const extra = [trackerGroup(model), notesGroup(model), pinsGroup(model), webTabsGroup(model)].filter((g): g is HTMLElement => g !== undefined);
     if (scope.note) return [el("p", scope.note === "Loading…" ? "host-settings-page-note is-quiet" : "host-settings-page-note", scope.note), ...extra];
     const machines = scope.machines();
     const m = machines.find((x) => x.node === this.machine) ?? machines[0];

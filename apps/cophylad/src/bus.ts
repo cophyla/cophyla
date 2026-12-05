@@ -12,7 +12,7 @@
 // raise `terminal.state`; `transfers` raises `transfer.state`; `listeners` raises `listener.fired` and `listener.removed`;
 // `leaders` raises `lead.state`; the agents' conversations raise `talk.said` and `talk.state`; the
 // tracker raises `tracked.state` and `tracker.state`; the notes raise `note.state` and `notes.state`; the web
-// tabs raise `webtab.state` and `webtabs.state`. The
+// tabs raise `webtab.state` and `webtabs.state`; the pinned agents raise `pin.state` and `pins.state`. The
 // api forwards the client-protocol ones to connected clients; the event stream turns the
 // rest into capability events. The machine's events and each workspace node's are kept
 // apart (`Bus`).
@@ -89,6 +89,10 @@ export interface BusEvents {
   "focus.state": ClientNotificationParams<"focus.state">;
   /** The leaders changed: every one now. */
   "lead.state": ClientNotificationParams<"lead.state">;
+  /** The pinned agents, whenever one is pinned, unpinned or changes. */
+  "pin.state": ClientNotificationParams<"pin.state">;
+  /** The pinned agents' settings changed. */
+  "pins.state": ClientNotificationParams<"pins.state">;
   /** A teammate was made, used, changed or ended. */
   "teammate.state": ClientNotificationParams<"teammate.state">;
   "teams.state": ClientNotificationParams<"teams.state">;

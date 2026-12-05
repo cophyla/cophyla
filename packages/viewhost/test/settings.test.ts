@@ -15,7 +15,7 @@
 
 import { describe, expect, test } from "bun:test";
 import type { AssistantState, HarnessProfile, Listener, Node, VoiceSettings } from "@cophyla/protocol";
-import { chatRow, CLEAN_HELP, deviceEnds, durationWords, joinFlags, keyRows, launchKey, listenerLine, megabytes, micOptions, speakerOptions, RECORDING_LIMITS, ROUTE_CHOICES, SettingsModel, settingsRows, SPEECH_POLL_MS, SPEECH_SPEEDS, speechRow, splitFlags, sttRow, trackerRow, notesRow, usageText, usualKey, WEB_LINKS_CHOICES, webLinksRow, wakeRow } from "../src/settings.ts";
+import { chatRow, CLEAN_HELP, deviceEnds, durationWords, joinFlags, keyRows, launchKey, listenerLine, megabytes, micOptions, speakerOptions, RECORDING_LIMITS, ROUTE_CHOICES, SettingsModel, settingsRows, SPEECH_POLL_MS, SPEECH_SPEEDS, speechRow, splitFlags, sttRow, trackerRow, notesRow, pinsRows, PIN_IDLE_CHOICES, usageText, usualKey, WEB_LINKS_CHOICES, webLinksRow, wakeRow } from "../src/settings.ts";
 
 const DESK = "node_01ARZ3NDEKTSV4RRFFQ69G5FAV";
 const LAPTOP = "node_01ARZ3NDEKTSV4RRFFQ69G5FAW";
@@ -891,6 +891,44 @@ describe("the Sessions page's Asks", () => {
     refuse = true;
     await m.loadTracker();
     expect(m.tracker).toBeNull();
+  });
+});
+
+describe("the Sessions page's Pinned agents", () => {
+  test("each switch says what it means, an hour is offered first among the times, and one set elsewhere is offered too", () => {
+    const r = pinsRows({ autoClose: false, idleMinutes: 60, wakeOnAgents: false, wakeOnPeople: false });
+    expect(r).toMatchObject({ autoClose: false, idle: "60", agents: false, people: false, busy: false });
+    expect(r.autoHelp).toContain("stay open until you close them");
+    expect(r.agentsHelp).toContain("the agents that lead it and a tag in a group chat");
+    expect(r.idleOptions.map((o) => o.value)).toEqual(PIN_IDLE_CHOICES.map(String));
+    expect(r.idleOptions.find((o) => o.value === "60")!.label).toContain("prompt cache");
+    const odd = pinsRows({ autoClose: true, idleMinutes: 45, wakeOnAgents: true, wakeOnPeople: true }, { note: "It could not be changed: offline", busy: true });
+    expect(odd.idleOptions.map((o) => o.value)).toContain("45");
+    expect(odd.autoHelp).toContain("closes itself once it has idled");
+    expect(odd).toMatchObject({ note: "It could not be changed: offline", busy: true, agents: true, people: true });
+  });
+
+  test("the model reads them, changes the one named, and has none from a node without pins", async () => {
+    const calls: [string, unknown][] = [];
+    let refuse = false;
+    let now = { autoClose: false, idleMinutes: 60, wakeOnAgents: false, wakeOnPeople: false };
+    const request = async <T,>(method: string, params: unknown): Promise<T> => {
+      calls.push([method, params]);
+      if (refuse) throw new Error("unknown method pins.get");
+      if (method === "pins.get") return now as T;
+      if (method === "pins.set") return (now = { ...now, ...(params as object) }) as T;
+      throw new Error(`unexpected ${method}`);
+    };
+    const m = new SettingsModel(request, () => undefined);
+    await m.loadPins();
+    expect(m.pins).toEqual(now);
+    await m.setPins({ autoClose: true, idleMinutes: 30 });
+    expect(m.pins).toMatchObject({ autoClose: true, idleMinutes: 30 });
+    await m.setPins({ autoClose: true });
+    expect(calls.filter(([c]) => c === "pins.set")).toHaveLength(1);
+    refuse = true;
+    await m.loadPins();
+    expect(m.pins).toBeNull();
   });
 });
 
