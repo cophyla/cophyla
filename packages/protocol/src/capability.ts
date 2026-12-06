@@ -17,6 +17,7 @@ import {
   EventDefinition,
   HarnessProfile,
   Hit,
+  EffortLevel,
   LaunchMode,
   Memory,
   MetricsSample,
@@ -556,6 +557,12 @@ export const capabilityRequests = {
        * otherwise. A node without `reopenMode` refuses it.
        */
       mode: LaunchMode.optional(),
+      /**
+       * A session still running is ended first, as the user's `session.stop` ends it, then reopened:
+       * what a primary's client asks to move one to another profile. The brain's own reopen never
+       * takes it (`unsupported`): it stops a session, asked, then reopens it.
+       */
+      restart: z.literal(true).optional(),
     }),
     result: z.object({ id: SessionId }),
   },
@@ -584,8 +591,11 @@ export const capabilityRequests = {
     params: z.object({ id: SessionId }),
     result: z.object({ current: z.string().optional(), models: z.array(z.object({ value: z.string(), label: z.string() })) }),
   },
-  /** Puts a session on a model, as the client protocol's `session.setModel` does. */
-  "session.setModel": { params: z.object({ id: SessionId, model: z.string().min(1).max(200) }), result: z.object({ model: z.string() }) },
+  /** Puts a session on a model, an effort, or both, as the client protocol's `session.setModel` does. */
+  "session.setModel": {
+    params: z.object({ id: SessionId, model: z.string().min(1).max(200).optional(), effort: EffortLevel.optional() }),
+    result: z.object({ model: z.string().optional(), effort: EffortLevel.optional() }),
+  },
   /** Presses one thing on a session's dialog, as the client protocol's `session.dialogPress` does. */
   "session.dialogPress": {
     params: z.object({ id: SessionId, press: z.union([z.object({ row: z.number().int().nonnegative() }), z.object({ tab: z.number().int().nonnegative() }), z.object({ key: DialogKey })]) }),

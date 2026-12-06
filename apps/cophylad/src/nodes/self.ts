@@ -96,6 +96,10 @@ export function selfNode(
       reopenProfile: true,
       // a session of its own reopens in a mode named, over the one it was last in
       reopenMode: true,
+      // a running session of its own is ended and reopened at once, to move it to another profile
+      restart: true,
+      // its sessions' models are served to the primary's clients, and set with an effort
+      models: true,
       // its localhost opens on the user's other devices, and it carries one on; a machine that shares some folders alone shares none
       ...(config.node.scope.kind === "machine" ? { ports: true } : {}),
     },

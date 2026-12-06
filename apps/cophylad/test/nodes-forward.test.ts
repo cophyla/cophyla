@@ -184,6 +184,28 @@ describe("forwarding over the node link", () => {
     expect(noMode).toContain("runs an older Cophyla: update it to reopen a session in a mode named");
   }, 30_000);
 
+  test("a session's models and its model and effort are served from the machine it runs on; a restart and the models are not asked of an older owner", async () => {
+    primary = await startPrimary({});
+    secondary = await startSecondary(primary, { gateRules: { "node:session.setModel": "allow", "node:session.reopen": "allow" } });
+    await linked(secondary);
+    const c = await client(primary.d);
+    clients.push(c);
+    const far = secondary.sessions.ensure({ harness: "claude", nativeId: "models-far", profile: secondary.profiles.byHarness("claude")[0]!.id, cwd: secondary.home, transport: "pipe", pid: 999_999 });
+    const id = far.session.id;
+    await waitFor(() => primary!.d.nodes.mirror.ownerOfSession(id) === secondary!.identity.id);
+    const offered = (await c.request("session.models", { id })) as { models: { value: string }[] };
+    expect(offered.models.map((m) => m.value)).toContain("opus");
+    // Its owner answers: a session in a window of the user's own is not typed into.
+    const why = (p: Promise<unknown>) => p.then(() => "served", (e: unknown) => (e instanceof Error ? e.message : String(e)));
+    expect(await why(c.request("session.setModel", { id, effort: "high" }))).toContain("cannot type");
+    const row = primary.d.nodes.registry.get(secondary.identity.id)!;
+    expect(row.capabilities).toMatchObject({ models: true, restart: true });
+    primary.d.nodes.registry.upsert({ ...row, capabilities: { ...row.capabilities, models: undefined, restart: undefined } });
+    expect(await why(c.request("session.setModel", { id, model: "opus" }))).toContain("runs an older Cophyla: update it to change a session's model or effort");
+    expect(await why(c.request("session.reopen", { id, restart: true }))).toContain("runs an older Cophyla: update it to move a running session to another profile");
+    expect(secondary.sessions.get(id)?.status).not.toBe("ended");
+  }, 30_000);
+
   test("the chat's forwarded send to a session it leads goes as the user's words, and as the brain's once it leads it no more", async () => {
     primary = await startPrimary({ brain: { script } });
     secondary = await startSecondary(primary, { agent: true, gateRules: { "node:session.send": "allow", "node:session.spawn": "allow" } });

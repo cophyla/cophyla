@@ -11,7 +11,9 @@
 // under that profile, reading on from the copy with nothing recorded twice, a conversation read
 // in many pieces too; a profile that is
 // not there, one of another harness, and a Codex session moved are refused. The brain ends a
-// session of the user's on the machine's own once the gate let it. The store's list leaves
+// session of the user's on the machine's own once the gate let it. A running session restarted
+// under another profile is ended by the user's hand and comes back under that one, the same record;
+// one refused (a profile not there, nothing saved yet) is left running. The store's list leaves
 // out the chat's own session and the ends that were none of a conversation.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -139,7 +141,7 @@ beforeAll(async () => {
     {
       acp: (config) => ({ config: config.acp, env: {} }),
       // A transcript is read in pieces of 64 KB, as one past 64 MB is on the machine.
-      deps: { tether, env: { PATH: "x" }, isAlive: (pid) => alive.has(pid), kill: () => undefined, home: scratch, tailPiece: 64 * 1024 },
+      deps: { tether, env: { PATH: "x" }, isAlive: (pid) => alive.has(pid), kill: (pid) => void alive.delete(pid), home: scratch, tailPiece: 64 * 1024 },
     },
   );
   workspace = mini.workspaces.fromSession(cwd).id;
@@ -393,6 +395,34 @@ describe("reopened in the mode it was last in", () => {
     const before = fake.sessions.size;
     await expect(mini.sessions.reopen(thread.session.id, { profiles: mini.profiles, mode: "plan" })).rejects.toMatchObject({ code: "unsupported", message: expect.stringContaining("default or bypassPermissions") });
     expect(fake.sessions.size).toBe(before);
+  });
+});
+
+describe("restarted under another profile", () => {
+  test("a running session is ended by the user's hand, then comes back under the profile named: the same record, its conversation carried", async () => {
+    const s = await usersOwn("conv-restart");
+    const other = profileNamed("other");
+    const back = await mini.sessions.reopen(s.session.id, { profiles: mini.profiles, profile: other.id, restart: true });
+    // Its process was ended, as Kill ends it, and the stop recorded as the user's.
+    expect(alive.has(s.pid)).toBe(false);
+    const fs = [...fake.sessions.values()].find((x) => x.spawn.labels["cophylad.reopen"] === s.session.id)!;
+    expect(fs.spawn.argv[fs.spawn.argv.indexOf("--resume") + 1]).toBe("conv-restart");
+    expect(fs.spawn.env.set?.["CLAUDE_CONFIG_DIR"]).toBe(otherDir);
+    const copy = transcriptPathFor(otherDir, cwd, "conv-restart");
+    expect(existsSync(copy)).toBe(true);
+    expect(back).toMatchObject({ id: s.session.id, profile: other.id, status: "idle", origin: "user", transcript: { path: copy } });
+  });
+
+  test("one refused is left running: without restart, a profile not there, and one with nothing saved yet", async () => {
+    const s = await usersOwn("conv-restart-refused");
+    await expect(mini.sessions.reopen(s.session.id, { profiles: mini.profiles, profile: profileNamed("other").id })).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("still running") });
+    await expect(mini.sessions.reopen(s.session.id, { profiles: mini.profiles, profile: "prof_01ARZ3NDEKTSV4RRFFQ69G5FZZ", restart: true })).rejects.toMatchObject({ code: "not_found" });
+    await expect(mini.sessions.reopen(s.session.id, { profiles: mini.profiles, profile: profileNamed("codex-a").id, restart: true })).rejects.toMatchObject({ code: "invalid" });
+    expect(mini.sessions.get(s.session.id)?.status).not.toBe("ended");
+    expect(alive.has(s.pid)).toBe(true);
+    const fresh = await usersOwn("conv-restart-unsaved", { saved: false });
+    await expect(mini.sessions.reopen(fresh.session.id, { profiles: mini.profiles, profile: profileNamed("other").id, restart: true })).rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("no conversation") });
+    expect(mini.sessions.get(fresh.session.id)?.status).not.toBe("ended");
   });
 });
 

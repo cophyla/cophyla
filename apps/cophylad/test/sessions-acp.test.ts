@@ -193,11 +193,14 @@ describe("acp sessions", () => {
     await waitFor(() => mini.sessions.get(s.id)?.status === "idle");
     // The fake agent offers one model, with no name of its own: its id is the label.
     expect(mini.sessions.models(s.id)).toEqual({ models: [{ value: "gpt-fake[low]", label: "gpt-fake[low]" }] });
-    expect(await mini.sessions.setModel(s.id, "gpt-fake")).toEqual({ model: "gpt-fake[low]" });
+    expect(await mini.sessions.setModel(s.id, { model: "gpt-fake" })).toEqual({ model: "gpt-fake[low]" });
     expect(mini.sessions.models(s.id).current).toBe("gpt-fake[low]");
-    expect(await mini.sessions.setModel(s.id, "gpt-fake[low]")).toEqual({ model: "gpt-fake[low]" });
-    const refused = await mini.sessions.setModel(s.id, "gpt-nope").then(() => undefined, (e: unknown) => e);
+    expect(await mini.sessions.setModel(s.id, { model: "gpt-fake[low]" })).toEqual({ model: "gpt-fake[low]" });
+    const refused = await mini.sessions.setModel(s.id, { model: "gpt-nope" }).then(() => undefined, (e: unknown) => e);
     expect(refused).toMatchObject({ code: "unsupported", message: "the agent offers no gpt-nope model, only gpt-fake[low]" });
+    // Its effort is the one it was started with.
+    const effort = await mini.sessions.setModel(s.id, { effort: "high" }).then(() => undefined, (e: unknown) => e);
+    expect(effort).toMatchObject({ code: "unsupported", message: expect.stringContaining("effort") });
     await mini.sessions.stopSession(s.id);
   });
 

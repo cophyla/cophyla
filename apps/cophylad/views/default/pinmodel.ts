@@ -100,6 +100,8 @@ export function pinUnread(state: ViewState, session: string): boolean {
 export function railLists(state: ViewState, card: SessionCard, shown?: string): boolean {
   const s = card.session;
   if (s.status !== "ended") return true;
+  // Ended to be reopened under another profile: down for a moment, still its tab.
+  if (state.restarting.has(s.id)) return true;
   if (!state.agentPins.has(s.id)) return false;
   if (s.id === shown) return true;
   if (state.pinsShow === "all") return true;

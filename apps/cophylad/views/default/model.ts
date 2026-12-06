@@ -335,6 +335,8 @@ export interface ViewState {
   leadOn?: boolean;
   /** The pinned agents, by session, from `pin.list` and `pin.state`: a closed one keeps its card among the sessions. */
   agentPins: Map<string, Pin>;
+  /** Sessions being restarted under another profile from their ⚙ menu: each keeps its card, and its tab, while it is down. */
+  restarting: Set<string>;
   /** The node keeps pinned agents: `pin.list` answered. Refused by an older node or app, or not asked yet, no pin control shows. */
   pinsOn?: boolean;
   /** The pinned agents' settings, from `pins.get` and `pins.state`. */
@@ -506,6 +508,8 @@ export type Action =
   /** `lead.list`'s answer; none when the node or the app refused it, being older than leaders. */
   | { type: "leaders"; leaders?: Leader[] }
   | { type: "pins"; pins?: Pin[] }
+  /** A session's restart from its ⚙ menu began (`on`), or is over: one it left ended goes then, unless pinned. */
+  | { type: "session.restarting"; id: string; on: boolean }
   | { type: "pin.state"; params: { pins: Pin[] } }
   | { type: "pins.settings"; settings?: PinsSettings }
   | { type: "pins.state"; params: PinsSettings }
@@ -625,6 +629,7 @@ export function initialState(): ViewState {
     focus: new Map(),
     leaders: new Map(),
     agentPins: new Map(),
+    restarting: new Set(),
     pinsShow: "all",
     pinWaking: new Set(),
     teammates: new Map(),
@@ -966,9 +971,10 @@ export function apply(state: ViewState, action: Action): ViewState {
       return state;
     case "session.state": {
       const s = action.params;
-      // A session whose process closed leaves the rail, and its tab with it; a pinned agent stays, closed.
+      // A session whose process closed leaves the rail, and its tab with it; a pinned agent stays,
+      // closed, and so does one ended to be reopened under another profile, until it is back.
       if (s.status === "ended") {
-        if (state.agentPins.has(s.id)) {
+        if (state.agentPins.has(s.id) || state.restarting.has(s.id)) {
           const was = state.sessions.get(s.id)?.session;
           const c = card(state, s);
           if (was !== undefined && atWork(was)) c.unseen = !c.open;
@@ -989,9 +995,20 @@ export function apply(state: ViewState, action: Action): ViewState {
       for (const [id, c] of [...state.sessions]) {
         if (live.has(id)) continue;
         // a pinned agent the node no longer lists is closed, and stays
-        if (state.agentPins.has(id)) c.session = { ...c.session, status: "ended" };
+        if (state.agentPins.has(id) || state.restarting.has(id)) c.session = { ...c.session, status: "ended" };
         else state.sessions.delete(id);
       }
+      return state;
+    }
+    case "session.restarting": {
+      if (action.on) {
+        state.restarting.add(action.id);
+        return state;
+      }
+      state.restarting.delete(action.id);
+      // Over, and it never came back: it goes as any closed session does.
+      const c = state.sessions.get(action.id);
+      if (c?.session.status === "ended" && !state.agentPins.has(action.id)) state.sessions.delete(action.id);
       return state;
     }
     case "session.event": {

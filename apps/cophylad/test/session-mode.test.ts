@@ -7,7 +7,7 @@
 // start says the mode is not on offer. The fake tether plays Claude answering the key.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Ask, ClaudeHookEvent, Session } from "@cophyla/protocol";
 import { sessionModeRisk } from "@cophyla/protocol";
@@ -279,19 +279,59 @@ describe("a session in a tether terminal", () => {
     const offered = tm.sessions.models(s.id);
     expect(offered.current).toBeUndefined();
     expect(offered.models.map((m) => m.value)).toEqual(["default", "opus", "sonnet", "haiku"]);
-    expect(await tm.sessions.setModel(s.id, "opus")).toEqual({ model: "opus" });
+    expect(await tm.sessions.setModel(s.id, { model: "opus" })).toEqual({ model: "opus" });
     // Typed once the prompt is free: the line, then Enter.
     await waitFor(() => term.typed.includes("keys:Enter"), 5000);
     expect(term.typed).toContain("paste:/model opus");
     // A name that is not a plain alias or id is refused unsent, so nothing after it can run as a second command.
     const before = term.typed.length;
-    expect(await failure(tm.sessions.setModel(s.id, "opus; rm -rf /"))).toMatchObject({ code: "invalid" });
+    expect(await failure(tm.sessions.setModel(s.id, { model: "opus; rm -rf /" }))).toMatchObject({ code: "invalid" });
     expect(term.typed.length).toBe(before);
+  });
+
+  test("an effort is typed as /effort, after /model when both are named; no level, neither, and a window cophylad cannot type into are refused", async () => {
+    const { s, term } = claudeIn({ cycle: WITH_AUTO, start: "default" });
+    // The prompt let go of each command once Enter ran it, as Claude Code's does.
+    const empty = [...idle("default", "❯ ").slice(0, -1), FOOTER.default];
+    term.setScreen(empty);
+    term.onKeys = () => term.setScreen(empty);
+    expect(await tm.sessions.setModel(s.id, { model: "sonnet", effort: "high" })).toEqual({ model: "sonnet", effort: "high" });
+    await waitFor(() => term.typed.includes("paste:/effort high"), 5000);
+    const lines = term.typed.filter((t) => t.startsWith("paste:"));
+    expect(lines.indexOf("paste:/model sonnet")).toBeLessThan(lines.indexOf("paste:/effort high"));
+    const before = term.typed.length;
+    expect(await failure(tm.sessions.setModel(s.id, { effort: "extreme" as never }))).toMatchObject({ code: "invalid" });
+    expect(await failure(tm.sessions.setModel(s.id, {}))).toMatchObject({ code: "invalid" });
+    expect(term.typed.length).toBe(before);
+    const windowed = tm.sessions.ensure({ harness: "claude", nativeId: "model-window", profile: tm.profiles.defaultFor("claude")!.id, cwd: dir, transport: "pipe", pid: 9998, status: "idle" }).session;
+    expect(await failure(tm.sessions.setModel(windowed.id, { effort: "low" }))).toMatchObject({ code: "unsupported", message: expect.stringContaining("cannot type") });
+  });
+
+  test("mid-conversation, Claude Code's Switch model? is answered yes for the user once /model is typed", async () => {
+    const { s, term } = claudeIn({ cycle: WITH_AUTO, start: "default" });
+    const empty = [...idle("default", "❯ ").slice(0, -1), FOOTER.default];
+    term.setScreen(empty);
+    // The question as Claude Code 2.1.337 drew it, once the line is entered; its yes closes it.
+    const ask = JSON.parse(readFileSync(join(import.meta.dir, "fixtures", "claude-views", "switch-model.cells.json"), "utf8")) as typeof term.cells;
+    let phase: "typing" | "asking" | "switched" = "typing";
+    term.onKeys = (keys) => {
+      if (!keys.includes("Enter")) return;
+      if (phase === "typing") {
+        phase = "asking";
+        term.cells = ask;
+      } else if (phase === "asking") {
+        phase = "switched";
+        term.setScreen(empty);
+      }
+    };
+    expect(await tm.sessions.setModel(s.id, { model: "haiku" })).toEqual({ model: "haiku" });
+    await waitFor(() => phase === "switched", 5000);
+    expect(term.typed.filter((k) => k === "keys:Enter").length).toBe(2);
   });
 
   test("a Codex session in a terminal offers no models here, and its model is refused", async () => {
     const codex = tm.sessions.ensure({ harness: "codex", nativeId: "codex-model", profile: tm.profiles.defaultFor("claude")!.id, cwd: dir, transport: "pipe", status: "idle" }).session;
     expect(tm.sessions.models(codex.id)).toEqual({ models: [] });
-    expect(await failure(tm.sessions.setModel(codex.id, "gpt-6-astra"))).toMatchObject({ code: "unsupported", message: expect.stringContaining("own terminal") });
+    expect(await failure(tm.sessions.setModel(codex.id, { model: "gpt-6-astra" }))).toMatchObject({ code: "unsupported", message: expect.stringContaining("own terminal") });
   });
 });

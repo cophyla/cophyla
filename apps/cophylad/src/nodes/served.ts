@@ -141,6 +141,27 @@ export function nodeServedTable(deps: BrainMethodDeps, primaryId: string, opts: 
       },
     } satisfies BrainMethodTable["session.spawn"];
   }
+  // A running session the primary's client moves to another profile is ended first, as the user's
+  // own stop ends it, then reopened; the brain's table refuses that, as the brain never does it.
+  const reopen = out["session.reopen"] as BrainMethodTable["session.reopen"] | undefined;
+  if (reopen) {
+    out["session.reopen"] = {
+      ...reopen,
+      ask: (p) => {
+        const words = reopen.ask!(p);
+        return p.restart ? { ...words, title: words.title.replace(/^Reopen /, "End and reopen ") } : words;
+      },
+      handler: async (p) => ({
+        id: (await deps.sessions.reopen(p.id, { profiles: deps.profiles, ...(p.profile !== undefined ? { profile: p.profile } : {}), ...(p.mode !== undefined ? { mode: p.mode } : {}), ...(p.restart ? { restart: true } : {}) })).id,
+      }),
+    } satisfies BrainMethodTable["session.reopen"];
+  }
+  // A session's models, and its model and effort set, for the primary's clients: never the brain's.
+  out["session.models"] = { target: (p) => p.id, handler: (p) => deps.sessions.models(p.id) } satisfies BrainMethodTable["session.models"];
+  out["session.setModel"] = {
+    target: (p) => p.id,
+    handler: (p) => deps.sessions.setModel(p.id, { ...(p.model !== undefined ? { model: p.model } : {}), ...(p.effort !== undefined ? { effort: p.effort } : {}) }),
+  } satisfies BrainMethodTable["session.setModel"];
   // A tool run for the primary on a confined node reaches its folders alone.
   const run: BrainMethodTable["tool.run"] = {
     target: (p) => p.name,
@@ -314,6 +335,7 @@ export class NodeServer {
     const stopping = c && name === "session.stop" && p["as"] !== "user" ? local?.session(String(p["id"])) : undefined;
     if (stopping && stopping.origin !== "orchestrator") throw new RpcError("denied", "this node shares folders alone: its owner's own sessions are theirs to end");
     if (c && name === "session.reopen" && p["profile"] !== undefined) throw new RpcError("denied", "this node shares folders alone: a session reopens there under the profile it ran under");
+    if (c && name === "session.reopen" && p["restart"] === true) throw new RpcError("denied", "this node shares folders alone: its owner ends its sessions there");
     // Nor in a looser mode than its owner left it in: it goes on in the one it was last in.
     if (c && name === "session.reopen" && spawnLoosens(p as { mode?: LaunchMode })) throw new RpcError("denied", "this node shares folders alone: a session reopens there in the mode it was last in, or one that asks before each edit");
     if (!c) return;

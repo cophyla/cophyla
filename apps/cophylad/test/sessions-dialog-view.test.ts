@@ -32,6 +32,15 @@ describe("a Claude dialog read for the chat", () => {
     expect(v?.rows[1]).toMatchObject({ selected: false, current: false });
   });
 
+  test("the question before a model switch mid-conversation (Claude Code 2.1.337) is a choice, its yes first", () => {
+    const v = dialogView(screen("switch-model"), "claude");
+    expect(v?.kind).toBe("choice");
+    expect(v?.title).toBe("Switch model?");
+    expect(v?.rows.map((r) => r.label)).toEqual(["Yes, switch to Haiku 5.5", "No, go back"]);
+    expect(v?.rows[0]?.selected).toBe(true);
+    expect(pressKeys(v!, { row: 0 })).toEqual(["Enter"]);
+  });
+
   test("the pointer follows the row the terminal has under it", () => {
     const v = dialogView(screen("model-down"), "claude");
     expect(v?.rows.findIndex((r) => r.selected)).toBe(1);

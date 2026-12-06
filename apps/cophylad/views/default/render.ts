@@ -89,6 +89,9 @@ import { createLeadControl, createLeaderChip, createLedChip, createTabLead, upda
 import type { LeadPop } from "./leadview.ts";
 import { closedPin, pinUnread } from "./pinmodel.ts";
 import { createClosedBar, createPinControl, createPinRows, createRailShow, updateClosedBar, updatePinControl, updatePinRows, updateRailShow, updateTabPin } from "./pinview.ts";
+import { createHeadMenu, killIcon, updateHeadMenu } from "./headmenu.ts";
+import type { HeadMenuUi } from "./headmenu.ts";
+import type { HeadPick } from "./headmodel.ts";
 import { createModeCount, createTalkPane, renderTalkPane, updateModeCount } from "./talkview.ts";
 import type { TalkUi } from "./talkview.ts";
 import { tabAsks } from "./trackmodel.ts";
@@ -210,6 +213,10 @@ export interface UiState {
   headOpen?: boolean;
   /** A session being killed from its pane: the user is asked to confirm, then it is on its way until the session ends. */
   kill?: { session: string; phase: "asking" | "killing" };
+  /** A session's ⚙ menu is open, with a switch on its way or a restart asked about. */
+  headMenu?: HeadMenuUi;
+  /** The model and effort the user picked in a session's ⚙ menu, shown until its stats say them. */
+  headPicks: Map<string, HeadPick>;
   /** New terminal's menu is open. */
   newTerminal?: TerminalMenu;
   /** New terminal's + is starting a shell. */
@@ -3351,10 +3358,12 @@ function createPane(): HTMLElement {
     if (mode === "messages") b.append(createModeCount());
     modes.append(b);
   }
-  // Kill session, at the far end: a second press confirms it, since a session's process does not come back.
+  // ⓧ, Kill session, at the far end: a second press confirms it, since a session's process does not come back.
   const kill = el("div", "session-kill");
+  const killStart = actionButton("session-kill-start", "", "session-kill");
+  killStart.append(killIcon());
   kill.append(
-    actionButton("session-kill-start", "Kill session", "session-kill"),
+    killStart,
     el("span", "session-kill-ask", "Kill this session?"),
     actionButton("session-kill-confirm", "Kill", "session-kill-confirm"),
     actionButton("session-kill-cancel", "Cancel", "session-kill-cancel"),
@@ -3365,13 +3374,15 @@ function createPane(): HTMLElement {
   connect.setAttribute("aria-label", "Connect this agent to a teammate's agent, or to someone else's with a code");
   connect.title = "Connect this agent to a teammate's agent, or to someone else's with a code";
   const actions = el("div", "session-actions");
-  // Folded, the terminal's own controls (− scale +, Fit) come onto the line here (`TerminalView.dock`).
-  // Lead, before Kill: this session a leader of the user's others, speaking to them as the user.
-  // Track: the tracker follows what the user asks this session, its asks in a strip under the header.
-  // Web: the session's web tabs beside its pane, or a new one, where the desktop app opens them.
+  // On the line: Timeline | Terminal | Messages, ⚙ and ⓧ. In ⚙'s menu: the profile, model and
+  // effort, the text size (folded, the terminal's own − scale + and Fit come into its slot,
+  // `TerminalView.dock`), then Pin; Track, the tracker following what the user asks this session;
+  // Web, its web tabs beside its pane, where the desktop app opens them; Connect; and Lead, this
+  // session a leader of the user's others, speaking to them as the user.
   const web = actionButton("session-web", "Web", "session-web");
   web.title = "Show this agent's web tabs beside it, or open one: its Playwright drives them";
-  actions.append(modes, chatScaleControl(), el("span", "session-term-slot"), createPinControl(), createTrackToggle(), web, connect, createLeadControl(), kill);
+  const menu = createHeadMenu([chatScaleControl(), el("span", "session-term-slot")], [createPinControl(), createTrackToggle(), web, connect, createLeadControl()]);
+  actions.append(modes, menu, kill);
   // The other people's agents this session is joined to, when it is: a press opens its Connect panel.
   const links = actionButton("session-links", "", "session-connect-show");
   // Beside them, what it leads while it leads, and the leaders that speak to it.
@@ -3429,7 +3440,8 @@ function updatePane(node: HTMLElement, card: SessionCard, state: ViewState, ui: 
   setText(web, webCount > 0 ? `Web ${webCount}` : "Web");
   web.setAttribute("aria-pressed", webShown(ui.web, s.id) ? "true" : "false");
   updateKill(node.querySelector<HTMLElement>(".session-kill")!, s, state, ui);
-  updatePinControl(node.querySelector<HTMLElement>(".session-actions > .pin-control")!, s, state, ui);
+  updatePinControl(node.querySelector<HTMLElement>(".head-menu .pin-control")!, s, state, ui);
+  updateHeadMenu(node.querySelector<HTMLElement>(".head-menu-control")!, s, state, ui);
   updateClosedBar(node.querySelector<HTMLElement>(".pin-closed")!, s, state, ui);
   updateSessionFocus(node.querySelector<HTMLElement>(".session-focus")!, s, state, ui);
   updateHeadConnect(node, s, state, ui);
@@ -3440,7 +3452,7 @@ function updatePane(node: HTMLElement, card: SessionCard, state: ViewState, ui: 
   setText(links, linked.length === 0 ? "" : `⇄ ${linked[0]}${linked.length > 1 ? ` +${linked.length - 1}` : ""}`);
   links.title = linked.length === 0 ? "" : `Connected to ${linked.join(", ")}: their agents and this one may message each other. Open Connect`;
   updateLeadChips(head, s, state);
-  updateLeadControl(node.querySelector<HTMLElement>(".session-actions > .lead-control")!, s.id, state, ui);
+  updateLeadControl(node.querySelector<HTMLElement>(".head-menu .lead-control")!, s.id, state, ui);
   updateTrackToggle(node.querySelector<HTMLButtonElement>(".tracked-toggle")!, s.id, state);
   // Show in chat goes to an answer however far back it is (`showAt`): offered while the tab is open.
   updateTrackStrip(node.querySelector<HTMLElement>(".tracked")!, s.id, state, ui, () => card.open);
@@ -3639,9 +3651,12 @@ function updateKill(block: HTMLElement, s: Session, state: ViewState, ui: UiStat
   for (const b of Array.from(block.querySelectorAll<HTMLButtonElement>("button"))) setData(b, "session", s.id);
   const start = block.querySelector<HTMLButtonElement>(".session-kill-start")!;
   setHidden(start, phase !== undefined);
-  setText(start, ui.headOpen ? "Kill session" : "Kill");
   start.disabled = !state.connected;
-  start.title = s.origin === "orchestrator" && s.native.terminal ? "End this session and the terminal it runs in" : "End this session's process";
+  const words = s.origin === "orchestrator" && s.native.terminal ? "Kill session: end it and the terminal it runs in" : "Kill session: end its process";
+  if (start.title !== words) {
+    start.title = words;
+    start.setAttribute("aria-label", words);
+  }
   setHidden(block.querySelector<HTMLElement>(".session-kill-ask")!, phase !== "asking");
   const confirm = block.querySelector<HTMLButtonElement>(".session-kill-confirm")!;
   setHidden(confirm, phase === undefined);

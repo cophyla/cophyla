@@ -333,6 +333,15 @@ export function withForwarding<T extends object>(table: T, host: ForwardHost): T
             const owner = host.registryList().find((n) => n.id === route.node);
             if (owner?.capabilities.reopenMode !== true) throw new RpcError("unsupported", `${owner?.name ?? route.node} runs an older Cophyla: update it to reopen a session in a mode named`);
           }
+          // An older owner refuses a running session's reopen, and serves no model at all.
+          if (name === "session.reopen" && P(p)["restart"] === true) {
+            const owner = host.registryList().find((n) => n.id === route.node);
+            if (owner?.capabilities.restart !== true) throw new RpcError("unsupported", `${owner?.name ?? route.node} runs an older Cophyla: update it to move a running session to another profile`);
+          }
+          if (name === "session.models" || name === "session.setModel") {
+            const owner = host.registryList().find((n) => n.id === route.node);
+            if (owner?.capabilities.models !== true) throw new RpcError("unsupported", `${owner?.name ?? route.node} runs an older Cophyla: update it to change a session's model or effort from here`);
+          }
           const opts = { ...(c.signal ? { signal: c.signal } : {}), ...(c.onPending ? { onPending: c.onPending } : {}) };
           // A terminal is opened for a client, whose output then comes to it alone.
           if (name === "terminal.open" && c.client) return host.remoteTerminals.open(c.client.id, route.node, p as ClientParams<"terminal.open">, opts);

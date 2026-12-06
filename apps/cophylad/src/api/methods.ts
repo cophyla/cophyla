@@ -196,7 +196,7 @@ export function attachMethods(deps: AttachDeps): MethodTable {
     },
     "session.setModel": {
       target: (p) => p.id,
-      handler: (p) => deps.sessions.setModel(p.id, p.model),
+      handler: (p) => deps.sessions.setModel(p.id, { ...(p.model !== undefined ? { model: p.model } : {}), ...(p.effort !== undefined ? { effort: p.effort } : {}) }),
     },
     "session.dialogPress": {
       target: (p) => p.id,
@@ -207,7 +207,7 @@ export function attachMethods(deps: AttachDeps): MethodTable {
     },
     "session.reopen": {
       target: (p) => p.id,
-      handler: async (p) => ({ id: (await deps.sessions.reopen(p.id, { profiles: deps.profiles, ...(p.profile !== undefined ? { profile: p.profile } : {}), ...(p.mode !== undefined ? { mode: p.mode } : {}) })).id }),
+      handler: async (p) => ({ id: (await deps.sessions.reopen(p.id, { profiles: deps.profiles, ...(p.profile !== undefined ? { profile: p.profile } : {}), ...(p.mode !== undefined ? { mode: p.mode } : {}), ...(p.restart ? { restart: true } : {}) })).id }),
     },
     "session.watch": {
       handler: (p, ctx) => {

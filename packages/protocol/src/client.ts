@@ -43,6 +43,7 @@ import {
   SessionScope,
   SessionScopeState,
   LanState,
+  EffortLevel,
   LaunchMode,
   IceServer,
   Listener,
@@ -760,8 +761,14 @@ export const clientRequests = {
     params: z.object({ since: Timestamp.optional(), limit: z.number().int().positive().max(CLOSED_MAX).optional(), node: NodeId.optional() }),
     result: z.object({ closed: z.array(ClientClosedSession) }),
   },
-  /** Starts an ended session again where it left off, as the capability request of that name does: under another profile, or in another mode than the one it was last in, when one is named. */
-  "session.reopen": { params: z.object({ id: SessionId, node: NodeId.optional(), profile: ProfileId.optional(), mode: LaunchMode.optional() }), result: z.object({ id: SessionId }) },
+  /**
+   * Starts an ended session again where it left off, as the capability request of that name does:
+   * under another profile, or in another mode than the one it was last in, when one is named. With
+   * `restart` a session still running is ended first, as `session.stop` ends it, and then reopened:
+   * how it moves to another profile. Everything is checked before it is ended, so a reopen refused
+   * leaves it running; a node without `restart` refuses it.
+   */
+  "session.reopen": { params: z.object({ id: SessionId, node: NodeId.optional(), profile: ProfileId.optional(), mode: LaunchMode.optional(), restart: z.literal(true).optional() }), result: z.object({ id: SessionId }) },
   /**
    * Puts a Claude session in a permission mode, as Shift+Tab in its terminal does: pressed in
    * its tether terminal until the footer shows the mode, or set over ACP for a session cophylad
@@ -777,8 +784,17 @@ export const clientRequests = {
     params: z.object({ id: SessionId }),
     result: z.object({ current: z.string().optional(), models: z.array(z.object({ value: z.string(), label: z.string() })) }),
   },
-  /** Puts a session on a model: over ACP with `session/set_model`, in a tether terminal by typing `/model` there. */
-  "session.setModel": { params: z.object({ id: SessionId, model: z.string().min(1).max(200) }), result: z.object({ model: z.string() }) },
+  /**
+   * Puts a session on a model, an effort, or both: over ACP the model with `session/set_model`; in
+   * a Claude Code tether terminal by typing `/model`, then `/effort`, there, as the user would, so
+   * the session takes them when its turn is free. Claude Code keeps each as its account's default
+   * for new sessions too, as when they are picked in its terminal. Naming neither is `invalid`; an
+   * effort over ACP, or a Codex session's, `unsupported`; a node without `models` refuses it.
+   */
+  "session.setModel": {
+    params: z.object({ id: SessionId, model: z.string().min(1).max(200).optional(), effort: EffortLevel.optional() }),
+    result: z.object({ model: z.string().optional(), effort: EffortLevel.optional() }),
+  },
   /**
    * Presses one thing on a session's dialog the way its terminal takes it: a row of a choice (the pointer
    * moved there, then Enter), a tab of a panel (Left or Right), or a key its footer names. Answers with the

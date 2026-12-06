@@ -98,6 +98,7 @@ import { TeamControl } from "./teamctl.ts";
 import { newTeamUi } from "./teamview.ts";
 import { LeadControl } from "./leadctl.ts";
 import { PinControl } from "./pinctl.ts";
+import { HeadControl } from "./headctl.ts";
 import { closedPin } from "./pinmodel.ts";
 import { TalkControl } from "./talkctl.ts";
 import { newTalkUi } from "./talkview.ts";
@@ -148,6 +149,7 @@ const ui: UiState = {
   talk: newTalkUi(),
   track: newTrackUi(),
   notes: newNoteUi(),
+  headPicks: new Map(),
   ports: newPortsUi(),
   listen: newListenUi(),
 };
@@ -220,6 +222,14 @@ const pins = new PinControl({
     prefs = { ...prefs, [key]: value };
     void rpc.request("host.savePrefs", { prefs }).catch(() => {});
   },
+  fail: (what, e) => fail(what, e),
+});
+const head = new HeadControl({
+  rpc,
+  state,
+  ui,
+  dispatch: (action) => dispatch(action),
+  draw: () => draw(),
   fail: (what, e) => fail(what, e),
 });
 const talks = new TalkControl({
@@ -4569,10 +4579,11 @@ document.addEventListener("click", (ev) => {
   team.outside(ev.target as Element | null);
   lead.outside(ev.target as Element | null);
   pins.outside(ev.target as Element | null);
+  head.outside(ev.target as Element | null);
   const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
   if (!target || (target as HTMLButtonElement).disabled) return;
-  // Group chats' and teammates' own, and the share form's folder picker; then Lead and its list; then a Messages pane's.
-  if (team.click(target) || lead.click(target) || pins.click(target) || talks.click(target) || track.click(target) || notes.click(target) || listen.click(target) || ports.click(target)) return;
+  // Group chats' and teammates' own, and the share form's folder picker; then Lead and its list; then a session's ⚙ menu; then a Messages pane's.
+  if (team.click(target) || lead.click(target) || pins.click(target) || head.click(target) || talks.click(target) || track.click(target) || notes.click(target) || listen.click(target) || ports.click(target)) return;
   if (chatFilesClick(target)) return;
   switch (target.dataset["action"]) {
     case "window-latest":
@@ -5355,7 +5366,7 @@ document.addEventListener("input", (ev) => {
 });
 
 document.addEventListener("change", (ev) => {
-  if (team.change(ev.target as HTMLElement) || lead.change(ev.target as HTMLElement)) return;
+  if (team.change(ev.target as HTMLElement) || lead.change(ev.target as HTMLElement) || head.change(ev.target as HTMLElement)) return;
   const picker = ev.target as HTMLInputElement | null;
   if (picker?.classList?.contains("chat-pick")) {
     const owner = composerOwner(picker.closest("form"));
@@ -5436,6 +5447,12 @@ document.addEventListener("keydown", (ev) => {
     ev.preventDefault();
   } else if (lead.escape()) {
     // Lead's list, the focus back on its Lead
+    ev.preventDefault();
+  } else if (pins.dismiss()) {
+    // Pin's menu
+    ev.preventDefault();
+  } else if (head.escape()) {
+    // a session's ⚙ menu, or the restart it asks about, the focus back on ⚙
     ev.preventDefault();
   } else if (team.escape()) {
     // the tags offered, a group's ⋮ or forms, the share form's parts, New group or Teammates

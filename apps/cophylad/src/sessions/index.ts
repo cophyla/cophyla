@@ -39,7 +39,8 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, realpathSync } from "node:
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Ask, AskAnswer, ClaudeHookEvent, ClosedSession, CodexHookEvent, HarnessKind, HarnessProfile, ModelRef, MuseHookEvent, NodeId, Session, SessionEvent, SessionEventKind, SessionScope, SessionScopeState, SessionStats, SessionStatus, SessionWaiting, TerminalRef, WorkMode } from "@cophyla/protocol";
-import { CLOSED_MAX, newId, RpcError, ulid } from "@cophyla/protocol";
+import { CLOSED_MAX, EFFORT_LEVELS, newId, RpcError, ulid } from "@cophyla/protocol";
+import type { EffortLevel } from "@cophyla/protocol";
 import type { DialogView } from "@cophyla/protocol";
 import { submit } from "@tether-pty/client";
 import type { HookHarness, HookMeta } from "../api/hooks.ts";
@@ -254,6 +255,8 @@ export interface SpawnOptions {
 export interface ReopenOptions extends SpawnOptions {
   profile?: string;
   mode?: PermissionMode;
+  /** A session still running is ended first, by the user's hand, once nothing refuses the reopen. */
+  restart?: boolean;
 }
 
 /** A command run to its end, its output and error text together. */
@@ -510,6 +513,11 @@ const CLAUDE_TETHER_MODELS = [
 ] as const;
 /** A model's name as typed after `/model`: an alias or an id, nothing that could be a second command or a line break. */
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,199}$/;
+/** How often the screen is read for `/model`'s question, and how long it is looked for once the session settles without it. */
+const MODEL_CONFIRM_POLL_MS = 250;
+const MODEL_CONFIRM_SETTLED_MS = 4_000;
+/** The longest `/model`'s question is waited for: one typed into a busy session asks once its turn ends. */
+const MODEL_CONFIRM_MAX_MS = 15 * 60_000;
 export const SEND_PREFIX = "[cophylad, relaying the user]";
 /** The agents' messages a session remembers having recorded, so an echo of one is recorded once. */
 const AGENT_SEEN = 200;
@@ -3340,6 +3348,23 @@ export class Sessions implements SessionHost {
   }
 
   /**
+   * Why a running session cannot be ended and taken up again (`reopen` with `restart`), or
+   * `undefined`: what `reopenRefusal` says of an ended one, its own run aside, and one that runs
+   * headless, which no terminal takes up.
+   */
+  private restartRefusal(s: Session): RpcError | undefined {
+    if (s.native.transport === "acp") return new RpcError("unsupported", `session ${s.id} runs headless: its conversation is not taken up in a terminal`);
+    if (s.harness !== "claude" && s.harness !== "codex" && s.harness !== "muse") return new RpcError("unsupported", `a ${s.harness} session is not reopened`);
+    const rec = this.byId.get(s.id);
+    if (rec && this.adapters.get(s.harness)?.headless?.owns(rec)) return new RpcError("unsupported", `session ${s.id} runs headless: its conversation is not taken up in a terminal`);
+    const live = this.find(s.harness, s.native.id);
+    if (live && live.session.id !== s.id && live.session.status !== "ended") return new RpcError("conflict", `session ${s.id}'s conversation runs as session ${live.session.id} too`);
+    // A Claude conversation is saved from its first prompt: one that has had none has nothing to go on with.
+    if (s.harness === "claude" && (!s.transcript || !existsSync(s.transcript.path))) return new RpcError("conflict", `session ${s.id} saved no conversation to go on with yet`);
+    return undefined;
+  }
+
+  /**
    * Starts an ended session of the machine's again where it left off: its harness resuming the
    * conversation (`claude --resume`, `codex resume`, `muse resume`) in a tether terminal in its
    * folder, under its profile and the profile's launch, as `spawn` starts one, with a window
@@ -3365,10 +3390,12 @@ export class Sessions implements SessionHost {
    */
   async reopen(id: string, opts: ReopenOptions, part?: string): Promise<Session> {
     if (part !== undefined) throw new RpcError("unsupported", "a workspace node's sessions run headless: none is reopened");
-    const session = this.get(id);
+    let session = this.get(id);
     if (!session) throw new RpcError("not_found", `no session ${id}`);
-    if (session.status !== "ended") throw new RpcError("conflict", `session ${id} is still running`);
-    const refused = this.reopenRefusal(session);
+    const restart = opts.restart === true && session.status !== "ended";
+    if (session.status !== "ended" && !restart) throw new RpcError("conflict", `session ${id} is still running`);
+    // A running one is checked as it would be once ended, and ended only once nothing refuses it.
+    const refused = restart ? this.restartRefusal(session) : this.reopenRefusal(session);
     if (refused) throw refused;
     if (this.reopening.has(id)) throw new RpcError("conflict", `session ${id} is being reopened`);
     if (opts.mode !== undefined && session.harness === "codex" && opts.mode !== "default" && opts.mode !== "bypassPermissions") throw new RpcError("unsupported", `a Codex session goes on in default or bypassPermissions mode, not ${opts.mode}`);
@@ -3384,6 +3411,12 @@ export class Sessions implements SessionHost {
     if (session.harness !== "claude" && !tether) throw new RpcError("unsupported", `a ${session.harness} session is reopened in a tether terminal, and tether is not on this node`);
     this.reopening.add(id);
     try {
+      if (restart) {
+        await this.stopSession(id, { as: "user" });
+        session = this.get(id) ?? session;
+        if (session.status !== "ended") throw new RpcError("conflict", `session ${id} did not end, so it was not reopened`);
+        this.log.info("session ended to be reopened", { id, ...(opts.profile !== undefined && opts.profile !== session.profile ? { profile: opts.profile } : {}) });
+      }
       const mode = opts.mode ?? this.resumeMode(session);
       // Pointed at the copy for good: one that comes back late (a dialog answered in its terminal) goes on there.
       if (moving && session.transcript) this.carryTranscript(session, session.transcript.path, profile);
@@ -3591,22 +3624,70 @@ export class Sessions implements SessionHost {
   }
 
   /**
-   * Puts a session on a model. Over ACP with `session/set_model`; in a Claude Code tether terminal by
-   * typing `/model <name>` there, as the user would, so the session runs it when its turn is free.
-   * A model name is an alias or a model id (`opus`, `sonnet[1m]`, `gpt-6-astra`); one that is not
-   * a plain name is `invalid`. A Codex session in a terminal changes its model in that terminal.
+   * Puts a session on a model, an effort, or both. Over ACP the model with `session/set_model`, and
+   * no effort; in a Claude Code tether terminal by typing `/model <name>`, then `/effort <level>`,
+   * there, as the user would, so the session takes them when its turn is free (Claude Code keeps
+   * each as its account's default for new sessions too). A model name is an alias or a model id
+   * (`opus`, `sonnet[1m]`, `gpt-6-astra`); one that is not a plain name is `invalid`. A Codex
+   * session in a terminal changes its model in that terminal, and a Claude session in a window
+   * cophylad cannot type into in that window.
    */
-  async setModel(id: string, model: string, part?: string): Promise<{ model: string }> {
+  async setModel(id: string, to: { model?: string; effort?: EffortLevel }, part?: string): Promise<{ model?: string; effort?: EffortLevel }> {
     const rec = this.must(id, part);
+    const { model, effort } = to;
+    if (model === undefined && effort === undefined) throw new RpcError("invalid", "name a model, an effort, or both");
     if (rec.session.status === "ended") throw new RpcError("conflict", "the session has ended: its model can be set when it runs again");
     if (rec.session.native.transport === "acp") {
       if (!this.acp) throw new RpcError("unsupported", "no ACP adapter");
-      return { model: await this.acp.setModel(id, model) };
+      if (effort !== undefined) throw new RpcError("unsupported", "a session cophylad runs over ACP keeps the effort it was started with");
+      return { model: await this.acp.setModel(id, model!) };
     }
-    if (rec.session.harness !== "claude") throw new RpcError("unsupported", "a Codex session's model is changed in its own terminal");
-    if (!MODEL_NAME.test(model)) throw new RpcError("invalid", "a model is named by an alias or an id: letters, digits, dots, dashes, underscores and brackets");
-    await this.send(id, `/model ${model}`, {}, part);
-    return { model };
+    if (rec.session.harness !== "claude") throw new RpcError("unsupported", `a ${rec.session.harness === "codex" ? "Codex" : rec.session.harness} session's model and effort are changed in its own terminal`);
+    if (model !== undefined && !MODEL_NAME.test(model)) throw new RpcError("invalid", "a model is named by an alias or an id: letters, digits, dots, dashes, underscores and brackets");
+    if (effort !== undefined && !EFFORT_LEVELS.includes(effort)) throw new RpcError("invalid", `an effort is one of ${EFFORT_LEVELS.join(", ")}`);
+    // Typed anywhere else, the command would arrive as words in its chat.
+    if (!this.typesInto(rec)) throw new RpcError("unsupported", "the session runs where cophylad cannot type: /model and /effort in its own window change them");
+    if (model !== undefined) {
+      await this.send(id, `/model ${model}`, {}, part);
+      // Mid-conversation Claude Code asks first, since the history is read again on the new model:
+      // the user picked it, so its yes is pressed once the line is typed.
+      void this.confirmModelSwitch(rec, rec.typing ?? Promise.resolve(), model);
+    }
+    if (effort !== undefined) await this.send(id, `/effort ${effort}`, {}, part);
+    this.log.info("model set by typing", { session: id, ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) });
+    return { ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) };
+  }
+
+  /**
+   * Answers Claude Code's "Switch model?" for a `/model` typed for the user: once the line is typed,
+   * the screen is read until that question shows, and its "Yes, switch" row is pressed. Nothing
+   * else is pressed: another dialog is left alone, and the watch ends once the session has sat
+   * settled without the question (it switched unasked, or the user answered it), or ended.
+   */
+  private async confirmModelSwitch(rec: LiveRecord, typed: Promise<void>, model: string): Promise<void> {
+    await typed.catch(() => undefined);
+    const tether = this.deps.tether;
+    const term = rec.session.native.terminal;
+    if (!tether?.available || !term) return;
+    const until = this.now() + MODEL_CONFIRM_MAX_MS;
+    let settled = 0;
+    while (this.now() < until && this.stillOn(rec, term)) {
+      await sleep(MODEL_CONFIRM_POLL_MS);
+      const screen = await tether.screen(term, "cells").catch(() => undefined);
+      if (!screen || !this.stillOn(rec, term)) return;
+      const view = dialogView(screen, "claude");
+      const asks = view?.kind === "choice" && [view.title ?? "", ...view.note].some((t) => /switch model\?/i.test(t));
+      if (view && asks) {
+        const row = view.rows.findIndex((r) => /^yes\b/i.test(r.label));
+        if (row < 0) return;
+        await tether.keys(term, pressKeys(view, { row }));
+        this.log.info("model switch confirmed for the user", { session: rec.session.id, model });
+        return;
+      }
+      // Settled: idle, nothing asked, for a while.
+      settled = view === undefined && rec.session.status === "idle" ? settled + MODEL_CONFIRM_POLL_MS : 0;
+      if (settled >= MODEL_CONFIRM_SETTLED_MS) return;
+    }
   }
 
   /**

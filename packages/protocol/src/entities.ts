@@ -119,6 +119,10 @@ export const NodeCapabilities = z.object({
   reopenProfile: z.boolean().optional(),
   /** It reopens a session in a mode it is named (`session.reopen` `mode`); an older node would drop the mode, so it is not asked. */
   reopenMode: z.boolean().optional(),
+  /** It ends a running session and reopens it at once (`session.reopen` `restart`), to move it to another profile; an older node would refuse a running one. */
+  restart: z.boolean().optional(),
+  /** It serves its sessions' models to the primary's clients and sets one's model and effort (`session.models`, `session.setModel` with `effort`); an older node serves neither. */
+  models: z.boolean().optional(),
   /** It opens a port of its own to the user's other devices, and carries one on (`port.*` on the links); an older node refuses them. */
   ports: z.boolean().optional(),
 });
@@ -221,6 +225,11 @@ export type ProfileStatus = z.infer<typeof ProfileStatus>;
  */
 export const LaunchMode = z.enum(["default", "acceptEdits", "plan", "auto", "bypassPermissions", "dontAsk"]);
 export type LaunchMode = z.infer<typeof LaunchMode>;
+
+/** How hard a Claude session thinks, as its `/effort` and `--effort` name it; a model may offer fewer. */
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const EffortLevel = z.enum(EFFORT_LEVELS);
+export type EffortLevel = z.infer<typeof EffortLevel>;
 
 /** Where a profile's launch comes from: set in the app, `[[profiles]].args` in config, or the user's own last session under it. */
 export const LaunchSource = z.enum(["you", "config", "mirrored"]);

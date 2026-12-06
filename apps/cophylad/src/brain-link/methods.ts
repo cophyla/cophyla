@@ -266,6 +266,8 @@ export function brainMethods(deps: BrainMethodDeps): BrainMethodTable {
       loosens: spawnLoosens,
       ask: (p) => reopenAsk(p, deps.sessions.get(p.id), p.profile !== undefined ? deps.profiles.get(p.profile) : undefined),
       handler: async (p) => {
+        // The brain stops a session, asked, and then reopens it: it never ends one in passing.
+        if (p.restart) throw new RpcError("unsupported", "the brain reopens a session once it has ended: stop it first");
         const session = await deps.sessions.reopen(p.id, { profiles: deps.profiles, ...(p.profile !== undefined ? { profile: p.profile } : {}), ...(p.mode !== undefined ? { mode: p.mode } : {}) });
         const thread = deps.chat.peek();
         if (thread) deps.chat.touchSession(thread.id, session.id);

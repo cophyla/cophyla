@@ -1246,8 +1246,9 @@ button:disabled {
   font-size: 12px;
 }
 
-/* Timeline | Terminal as a glyph each, their words left to the reader of the page. */
-.session-head[data-open="false"] .pane-mode button {
+/* Timeline | Terminal | Messages as a glyph each, open or folded, their words left to the reader
+   of the page and the hover. */
+.session-head .pane-mode button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1257,7 +1258,7 @@ button:disabled {
   font-size: 0;
 }
 
-.session-head[data-open="false"] .pane-mode button::before {
+.session-head .pane-mode button::before {
   content: "";
   width: 14px;
   height: 14px;
@@ -1280,7 +1281,7 @@ button:disabled {
 }
 
 /* Folded, the count follows the glyph, and the button widens to hold it. */
-.session-head[data-open="false"] .pane-mode-messages:has(.pane-mode-count:not([hidden])) {
+.session-head .pane-mode-messages:has(.pane-mode-count:not([hidden])) {
   gap: 4px;
   width: auto;
   padding: 0 7px 0 8px;
@@ -7252,7 +7253,7 @@ button:disabled {
   vertical-align: 1px;
 }
 
-.session-head[data-open="false"] .pane-mode-count {
+.session-head .pane-mode-count {
   margin-left: 0;
 }
 
@@ -13792,3 +13793,234 @@ button:disabled {
   margin-right: 6px;
   color: var(--cophyla-ink);
 }
+
+/* --- a session's ⚙ menu --------------------------------------------------------------------- */
+
+/* On the header's line: Timeline | Terminal | Messages, ⚙ and ⓧ, each a glyph. */
+.session-head .session-actions .session-kill-start,
+.head-menu-start {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.session-head .session-actions .session-kill-start svg,
+.head-menu-start svg {
+  width: 15px;
+  height: 15px;
+}
+
+.head-menu-start svg path {
+  stroke-width: 1.6;
+}
+
+.head-menu-start:hover:not(:disabled),
+.head-menu-start[aria-expanded="true"] {
+  border-color: var(--cophyla);
+  color: var(--cophyla-ink);
+}
+
+.head-menu-control {
+  position: relative;
+  display: inline-flex;
+}
+
+.session-head:has(.head-menu:not([hidden])) {
+  z-index: 15;
+}
+
+/* The menu: Lead's list's look, under ⚙ at the line's end, no taller than the frame. */
+.head-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  max-height: min(640px, calc(100vh - 96px));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: var(--ink);
+  font-size: 13px;
+  text-align: left;
+  white-space: normal;
+  cursor: default;
+}
+
+.head-agent {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.head-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.head-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.head-select {
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.head-select:disabled,
+.head-row[data-busy="1"] .head-select {
+  opacity: 0.6;
+}
+
+.head-why,
+.head-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.head-error {
+  margin: 0;
+  color: var(--rust);
+  font-size: 12px;
+}
+
+/* Another profile picked: what restarting does, then Restart or Cancel. */
+.head-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--raised);
+}
+
+.head-confirm-title {
+  margin: 0;
+  font-weight: 600;
+}
+
+.head-confirm-detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.head-confirm-buttons {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.head-confirm-buttons button {
+  padding: 3px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.head-confirm-buttons .head-restart-confirm {
+  border-color: var(--cophyla);
+  background: var(--cophyla);
+  color: #fff;
+}
+
+.head-confirm-buttons button:disabled {
+  opacity: 0.6;
+}
+
+.head-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.head-size .head-label {
+  flex: none;
+  width: 64px;
+}
+
+/* The header's own controls, a row each, left to right as words. */
+.head-items {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.head-items > :is(.pin-control, .lead-control) {
+  display: flex;
+  flex-direction: column;
+}
+
+.session-head .head-items :is(.pin-start, .tracked-toggle, .session-web, .session-connect-start, .lead-start) {
+  justify-content: flex-start;
+  width: 100%;
+  padding: 5px 8px;
+  border-color: transparent;
+  font-size: 13px;
+  text-align: left;
+}
+
+.session-head .head-items :is(.pin-start, .tracked-toggle, .session-web, .session-connect-start, .lead-start):hover:not(:disabled),
+.session-head .head-items :is(.pin-start, .lead-start)[aria-expanded="true"] {
+  border-color: transparent;
+  background: var(--raised);
+}
+
+/* Pin's and Lead's lists open in place, under their rows. */
+.head-menu :is(.pin-menu, .lead-pop) {
+  position: static;
+  width: auto;
+  max-width: none;
+  max-height: none;
+  margin: 2px 0 6px;
+  box-shadow: none;
+}
+
+@media (max-width: 640px) {
+  .head-menu {
+    position: fixed;
+    top: auto;
+    right: 8px;
+    bottom: 8px;
+    left: 8px;
+    width: auto;
+    max-height: calc(100vh - 80px);
+  }
+}
+
