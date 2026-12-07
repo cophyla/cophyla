@@ -3,7 +3,10 @@
 // ahead of the relay; a channel lost with frames in flight has them replayed on the relay,
 // each taken once; silence past three seconds falls back, but a wall clock set forward is not
 // silence, and neither is a frame whose pieces are still coming in; the side that hears a
-// fallback falls back too; and a channel that stops acknowledging ends the link past the cap.
+// fallback falls back too. A burst past the window on the channel waits its turn rather than
+// ending the link, and goes as acks come, which a side sends at once for each MiB it takes; a
+// channel lost with frames waiting has them replayed after the lost ones; and a channel that
+// stops acknowledging ends the link once what it holds passes the backlog's cap.
 
 import { describe, expect, spyOn, test } from "bun:test";
 import { silentLogger } from "../src/log.ts";
@@ -82,7 +85,7 @@ class FakeChannel implements LinkChannel {
   }
 }
 
-function pair() {
+function pair(caps: { ackBytes?: number; backlogCapBytes?: number } = {}) {
   const clock = new Clock();
   const relayAB = new Wire();
   const relayBA = new Wire();
@@ -97,6 +100,8 @@ function pair() {
       timers: clock,
       now: () => clock.now,
       replayCapBytes: 4096,
+      backlogCapBytes: caps.backlogCapBytes ?? 64 * 1024,
+      ...(caps.ackBytes !== undefined ? { ackBytes: caps.ackBytes } : {}),
     });
   const a = make("a", relayAB);
   const b = make("b", relayBA);
@@ -272,8 +277,57 @@ describe("the switchable node link", () => {
     expect(b.mode).toBe("relay");
   });
 
-  test("frames not acknowledged past the cap end the link with 4408", () => {
-    const { a, closes, chBA, open, flush } = pair();
+  test("a burst past the window waits its turn: the channel carries the window, the rest go as acks come, in order, and the link stays", () => {
+    const { clock, a, got, chAB, closes, open, flush } = pair();
+    open();
+    flush();
+    // twenty answers of a KiB at once, against a window of four
+    for (let i = 0; i < 20; i++) a.send(big(i));
+    expect(chAB.queue.filter((t) => t.includes('"link.replay"')).length).toBe(4);
+    expect(a.backlog).toBe(Array.from({ length: 16 }, (_, k) => big(k + 4).length).reduce((x, y) => x + y, 0));
+    // b acks each second; each ack makes room for the next four
+    for (let i = 0; i < 10 && got.b.length < 20; i++) {
+      flush();
+      clock.advance(1000);
+    }
+    flush();
+    expect(got.b).toEqual(Array.from({ length: 20 }, (_, i) => big(i)));
+    expect(closes).toEqual([]);
+    expect(a.backlog).toBe(0);
+    expect(a.mode).toBe("direct");
+  });
+
+  test("a side acks what it takes at once, past its share, not only every second: a burst goes without the clock moving", () => {
+    const { a, got, closes, open, flush } = pair({ ackBytes: 2000 });
+    open();
+    flush();
+    for (let i = 0; i < 20; i++) a.send(big(i));
+    flush();
+    expect(got.b).toEqual(Array.from({ length: 20 }, (_, i) => big(i)));
+    expect(closes).toEqual([]);
+    expect(a.backlog).toBe(0);
+  });
+
+  test("a channel lost with frames waiting: after the lost ones, those that never went come on the relay once each, then what was held", () => {
+    const { a, b, got, chAB, chBA, open, flush } = pair();
+    const { ca } = open();
+    flush();
+    // four on the channel, six waiting for room
+    for (let i = 0; i < 10; i++) a.send(big(i));
+    chAB.deliver(2);
+    chAB.drop();
+    chBA.drop();
+    ca.end("the helper went");
+    expect(a.mode).toBe("relay");
+    a.send(big(10));
+    flush();
+    expect(got.b).toEqual(Array.from({ length: 11 }, (_, i) => big(i)));
+    expect(b.mode).toBe("relay");
+    expect(a.backlog).toBe(0);
+  });
+
+  test("frames held past the backlog's cap, the channel acknowledging none, end the link with 4408", () => {
+    const { a, closes, chBA, open, flush } = pair({ backlogCapBytes: 8192 });
     open();
     flush();
     for (let i = 0; i < 100 && closes.length === 0; i++) {
@@ -283,3 +337,8 @@ describe("the switchable node link", () => {
     expect(closes).toEqual([["a", LINK_TOO_FAR_BEHIND]]);
   });
 });
+
+/** A frame of about a KiB: four fill the test's window of 4 KiB. */
+function big(i: number): string {
+  return JSON.stringify({ pad: "z".repeat(1000), i });
+}

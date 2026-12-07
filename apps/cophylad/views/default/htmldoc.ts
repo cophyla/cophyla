@@ -1,35 +1,33 @@
-// An HTML file the viewer draws, made whole to be written into the document frame
-// (@cophyla/protocol's docframe.ts), which reaches nothing: what the page loads from its folder
-// (its scripts, its style sheets and what they reach with `url()`, its images, media and icon)
-// is read through what the viewer reads the file through and put in as data; a `<base>`, and a
-// refresh that would take the frame elsewhere, are dropped; and first in its head goes a small
-// script that hands a click on a link to the view (`{cophylaLink}`, to `parent`): a link to a
-// place in the page (`#…`) stays in the frame, and the view opens anything else, a file of the
-// folder in the viewer and a web page in the user's browser. At most INLINE_FILES files and
-// INLINE_BYTES bytes are put in; past them the rest stay as written, and load nothing. What a
-// script asks for as it runs is not put in, so a module importing another and a `fetch` of a
-// file beside it are refused, as the web is. The page is read with DOMParser, which runs
-// nothing and loads nothing.
+// An HTML file the viewer draws, made to be written into the document frame (@cophyla/protocol's
+// docframe.ts), which reaches nothing: what the page needs before it runs (its scripts, its style
+// sheets and what they reach with `url()`) is read through what the viewer reads the file through
+// and put in as data; a `<base>`, and a refresh that would take the frame elsewhere, are dropped;
+// and first in its head goes a small script that hands a click on a link to the view
+// (`{cophylaLink}`, to `parent`): a link to a place in the page (`#…`) stays in the frame, and
+// the view opens anything else, a file of the folder in the viewer and a web page in the user's
+// browser. What the page shows from its folder (its images, videos, sounds and icon) is put in as
+// data too, or, where the frame runs the page's scripts, left to come after it (`later`): each
+// such attribute is taken off and named by the file's number (`data-cophyla-src="3"`), the page
+// shows at once, and the view sends each file as it comes (`{cophylaAsset: {id, bytes, type}}`,
+// or `{id, url}` for a video or a sound the host streams), which the script sets in its place.
+// Files are read a few at a time (pagefiles.ts), so a computer reached over the network is never
+// asked for all of them at once; at most INLINE_FILES files and INLINE_BYTES bytes are read, past
+// them the rest load nothing. What a script asks for as it runs is not put in, so a module
+// importing another and a `fetch` of a file beside it are refused, as the web is. The page is
+// read with DOMParser, which runs nothing and loads nothing.
 
-import { bytesOf, resolveRel } from "./model.ts";
+import { bytesOf, mediaKind, resolveRel } from "./model.ts";
+import { ASSET_SCRIPT, LINK_SCRIPT, mimeOf } from "./pagefiles.ts";
+import type { Asset, PageFiles, PageLoad } from "./pagefiles.ts";
 
-/** Files put into one page at most, and their bytes. */
-export const INLINE_FILES = 200;
-export const INLINE_BYTES = 64 * 1024 * 1024;
-
-/** A file the page loads, as read: its bytes as base64 with their type, or its text, as an older node sends a text file. */
-export type Asset = { base64: string; mime: string } | { text: string };
-
-/** The page made whole, the files it names that could not be read, and whether the most it may take in was reached. */
+/** The page made to be written, the files it names that could not be read so far, whether the most it may read was reached, and what comes after it. */
 export interface Inlined {
   html: string;
   missing: string[];
   capped: boolean;
+  /** Empty unless made `later`. */
+  loads: PageLoad[];
 }
-
-/** Hands a click on a link to the view; one to a place in the page stays. Runs before the page's own scripts, and hears a click after them, so a page that handles its own links keeps them. */
-export const LINK_SCRIPT =
-  '(function(){addEventListener("click",function(ev){if(ev.defaultPrevented||ev.button!==0)return;var t=ev.target;var a=t&&t.closest?t.closest("a[href]"):null;if(!a)return;var h=a.getAttribute("href")||"";if(h.charAt(0)==="#"||/^javascript:/i.test(h))return;ev.preventDefault();parent.postMessage({cophylaLink:h},"*");});})();';
 
 /** What loads a file by an attribute: the element and the attribute. */
 const LOADS: [string, string][] = [
@@ -53,52 +51,20 @@ function dataUrl(asset: Asset, mime: string): string {
   return "base64" in asset ? `data:${asset.mime || mime};base64,${asset.base64}` : `data:${mime};charset=utf-8,${encodeURIComponent(asset.text)}`;
 }
 
-/** A type for a file read as text, by its extension, for its data URL. */
-function mimeOf(rel: string): string {
-  const ext = rel.slice(rel.lastIndexOf(".") + 1).toLowerCase();
-  return ext === "css" ? "text/css" : ext === "js" || ext === "mjs" ? "text/javascript" : ext === "svg" ? "image/svg+xml" : ext === "json" ? "application/json" : "text/plain";
-}
-
-/** Makes `source`, the HTML file at `fileRel`, whole: every file it loads from its folder read by `read` and put in as data. */
-export async function inlineDocument(source: string, fileRel: string, read: (rel: string) => Promise<Asset | undefined>): Promise<Inlined> {
+/**
+ * Makes `source`, the HTML file at `fileRel`, ready to be written: what it needs to run, read
+ * through `files` and put in as data; what it shows from its folder put in too, or, `later`,
+ * taken off and listed to come after it, a number for each file however often it is named.
+ */
+export async function inlineDocument(source: string, fileRel: string, files: PageFiles, later = false): Promise<Inlined> {
   const doc = new DOMParser().parseFromString(source, "text/html");
   for (const el of Array.from(doc.querySelectorAll("base, meta[http-equiv=refresh i]"))) el.remove();
-  const missing: string[] = [];
-  const reads = new Map<string, Promise<Asset | undefined>>();
-  let files = 0;
-  let bytes = 0;
-  let capped = false;
-
-  /** A file of the folder, once however often the page names it; nothing once the most is reached, or when it cannot be read. */
-  const get = (rel: string): Promise<Asset | undefined> => {
-    let r = reads.get(rel);
-    if (r) return r;
-    if (files >= INLINE_FILES || bytes >= INLINE_BYTES) {
-      capped = true;
-      return Promise.resolve(undefined);
-    }
-    files++;
-    r = read(rel).then(
-      (asset) => {
-        if (!asset) missing.push(rel);
-        else bytes += "base64" in asset ? (asset.base64.length * 3) / 4 : asset.text.length;
-        if (bytes > INLINE_BYTES) capped = true;
-        return asset && bytes <= INLINE_BYTES ? asset : undefined;
-      },
-      () => {
-        missing.push(rel);
-        return undefined;
-      },
-    );
-    reads.set(rel, r);
-    return r;
-  };
 
   /** An address in the file at `from` as data, or undefined to leave it as written (the web, `data:`, a place in the page, one not read). */
   const inline = async (href: string, from: string): Promise<string | undefined> => {
     const rel = resolveRel(from, href.trim());
     if (rel === undefined) return undefined;
-    const asset = await get(rel);
+    const asset = await files.get(rel);
     return asset ? dataUrl(asset, mimeOf(rel)) : undefined;
   };
 
@@ -127,7 +93,7 @@ export async function inlineDocument(source: string, fileRel: string, read: (rel
     const rel = resolveRel(fileRel, (link.getAttribute("href") ?? "").trim());
     if (rel === undefined) continue;
     jobs.push(
-      get(rel).then(async (asset) => {
+      files.get(rel).then(async (asset) => {
         if (!asset) return;
         const style = doc.createElement("style");
         const media = link.getAttribute("media");
@@ -139,28 +105,47 @@ export async function inlineDocument(source: string, fileRel: string, read: (rel
   }
   for (const style of Array.from(doc.querySelectorAll("style"))) {
     const text = style.textContent ?? "";
-    if (URL_IN_CSS.test(text)) jobs.push(css(text, fileRel).then((t) => void (style.textContent = t)));
-    URL_IN_CSS.lastIndex = 0;
+    // not URL_IN_CSS.test: it would move the shared pattern past the first url(), where css's matchAll then starts
+    if (/url\(/i.test(text)) jobs.push(css(text, fileRel).then((t) => void (style.textContent = t)));
   }
   for (const el of Array.from(doc.querySelectorAll<HTMLElement>("[style*='url(' i]"))) {
     jobs.push(css(el.getAttribute("style") ?? "", fileRel).then((t) => el.setAttribute("style", t)));
   }
+  const loads: PageLoad[] = [];
+  const ids = new Map<string, number>();
   for (const [selector, attr] of LOADS) {
     for (const el of Array.from(doc.querySelectorAll(`${selector}[${attr}]`))) {
-      jobs.push(
-        inline(el.getAttribute(attr) ?? "", fileRel).then((url) => {
-          if (url !== undefined) el.setAttribute(attr, url);
-        }),
-      );
+      if (!later) {
+        jobs.push(
+          inline(el.getAttribute(attr) ?? "", fileRel).then((url) => {
+            if (url !== undefined) el.setAttribute(attr, url);
+          }),
+        );
+        continue;
+      }
+      const rel = resolveRel(fileRel, (el.getAttribute(attr) ?? "").trim());
+      if (rel === undefined) continue;
+      let id = ids.get(rel);
+      if (id === undefined) {
+        id = ids.size + 1;
+        ids.set(rel, id);
+        // a poster or an icon is a picture, whatever element names it
+        loads.push({ id, rel, media: attr === "src" && mediaKind(rel) !== undefined });
+      }
+      el.removeAttribute(attr);
+      el.setAttribute(`data-cophyla-${attr}`, String(id));
     }
   }
   // A choice of sizes would name files the frame cannot load: the one in `src` stands.
   for (const el of Array.from(doc.querySelectorAll("img[srcset], source[srcset]"))) el.removeAttribute("srcset");
   await Promise.all(jobs);
 
-  const links = doc.createElement("script");
-  links.textContent = LINK_SCRIPT;
-  doc.head.prepend(links);
+  const scripts = later && loads.length > 0 ? [LINK_SCRIPT, ASSET_SCRIPT] : [LINK_SCRIPT];
+  for (const text of scripts.reverse()) {
+    const script = doc.createElement("script");
+    script.textContent = text;
+    doc.head.prepend(script);
+  }
   const doctype = doc.doctype ? `<!DOCTYPE ${doc.doctype.name}${doc.doctype.publicId ? ` PUBLIC "${doc.doctype.publicId}"` : ""}${doc.doctype.systemId ? ` "${doc.doctype.systemId}"` : ""}>\n` : "";
-  return { html: doctype + doc.documentElement.outerHTML, missing, capped };
+  return { html: doctype + doc.documentElement.outerHTML, missing: [...files.missing], capped: files.capped, loads };
 }

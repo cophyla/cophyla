@@ -52,8 +52,10 @@ import { renderText } from "./markdown.ts";
 import { bytesOf, fileErrorWords, fileLanguage, fileLines, fileSizeWords, findInLines, findPattern, findWords, FIND_MAX, folderMeta, fullRel, grammarName, headingAnchors, imageKind, isHtml, isPdf, joinPath, linesBetween, mediaKind, readsWhole, resolveRel, viewerMeta, viewerNote } from "./model.ts";
 import type { ViewerDock, ViewerSource } from "./model.ts";
 import { inlineDocument } from "./htmldoc.ts";
+import { assetBytes, Lanes, PageFiles } from "./pagefiles.ts";
 import { PLAYER_KEYS, playerPage } from "./videoplayer.ts";
-import type { Asset } from "./htmldoc.ts";
+import type { Inlined } from "./htmldoc.ts";
+import type { Asset, PageLoad } from "./pagefiles.ts";
 import { PdfError, PdfView } from "./pdfview.ts";
 import { ViewRpcError } from "./rpc.ts";
 import type { HostRpc } from "./rpc.ts";
@@ -115,14 +117,26 @@ export interface ViewerOptions {
   node?: string;
 }
 
-/** A page made whole to be drawn (htmldoc.ts), or why it could not be read. */
-type DrawnPage = { html: string; missing: string[]; capped: boolean; failed?: string };
+/** A page made to be drawn (htmldoc.ts), or why it could not be read. */
+type DrawnPage = Inlined & { failed?: string };
 
-/** An HTML file drawn in the document frame: the frame, the page made whole for it, and whether the frame said it is ready and has had it. */
+/**
+ * An HTML file drawn in the document frame: the frame, the page made for it once it is, and
+ * whether the frame said it is ready and has had it; the files the page reads, what it shows
+ * that comes after it, sent once the page's script says it is ready (and held till then), and
+ * how many are still to come; the host's streams of its videos and sounds, closed when it goes.
+ */
 interface DocFrame {
   frame: HTMLIFrameElement;
   page: Promise<DrawnPage>;
+  drawn?: DrawnPage;
   sent: boolean;
+  files: PageFiles;
+  ready: boolean;
+  out: { msg: unknown; transfer: Transferable[] }[];
+  left: number;
+  streams: string[];
+  gone: boolean;
 }
 
 /** A video or a sound for its player: where the host streams it (its URL, and the stream's id), or its bytes read whole. */
@@ -328,14 +342,15 @@ export class FileViewer {
     this.rpc = rpc;
     this.folder = folder;
     this.open = open;
-    // The document frame's words, from that frame alone: that it is ready for the page, and a link clicked in it.
+    // The document frame's words, from that frame alone: that it is ready for the page, that the page is ready for what it shows, and a link clicked in it.
     window.addEventListener("message", (ev) => {
       const media = this.media;
       if (media?.frame.contentWindow && ev.source === media.frame.contentWindow) return this.fromPlayer(media, ev.data);
       const doc = this.doc;
       if (!doc?.frame.contentWindow || ev.source !== doc.frame.contentWindow) return;
-      const data = ev.data as { cophylaDocReady?: unknown; cophylaLink?: unknown } | null;
+      const data = ev.data as { cophylaDocReady?: unknown; cophylaPageReady?: unknown; cophylaLink?: unknown } | null;
       if (data?.cophylaDocReady === true) void this.sendDoc(doc);
+      else if (data?.cophylaPageReady === true && doc.sent) this.pageReady(doc);
       else if (typeof data?.cophylaLink === "string") this.follow(data.cophylaLink);
     });
     this.el = el("aside", "viewer");
@@ -909,7 +924,9 @@ export class FileViewer {
     } else if (want.preview) {
       content = el("div", "viewer-md");
       let images = 0;
-      renderText(content, text, true, { file: true, image: (href, alt, title) => (++images <= MD_IMAGES_MAX ? this.mdImage(target, href, alt, title) : undefined) });
+      // its images read a few at a time: one on another computer comes over the network
+      const lanes = new Lanes();
+      renderText(content, text, true, { file: true, image: (href, alt, title) => (++images <= MD_IMAGES_MAX ? this.mdImage(target, href, alt, title, lanes) : undefined) });
       for (const code of Array.from(content.querySelectorAll<HTMLElement>("pre[data-lang] > code"))) {
         const lang = grammarName(code.parentElement!.dataset["lang"] ?? "");
         const src = code.textContent ?? "";
@@ -946,9 +963,10 @@ export class FileViewer {
    * An image a drawn markdown file shows: one in the file's folder is read whole through what
    * the viewer reads the file through and drawn as data once it comes, its alt text standing in
    * should it not; one given as data is drawn as it is. One on the web is left its alt text
-   * (undefined), since the frame has no network.
+   * (undefined), since the frame has no network. Read in `lanes`, a few at a time, and not at
+   * all once another file shows.
    */
-  private mdImage(target: ViewerTarget, href: string, alt: string, title: string | null): HTMLElement | undefined {
+  private mdImage(target: ViewerTarget, href: string, alt: string, title: string | null, lanes: Lanes): HTMLElement | undefined {
     const img = el("img", "md-img");
     img.alt = alt;
     img.decoding = "async";
@@ -968,9 +986,10 @@ export class FileViewer {
     img.dataset["loading"] = "1";
     img.addEventListener("load", () => delete img.dataset["loading"], { once: true });
     img.addEventListener("error", () => instead("it cannot be drawn"), { once: true });
-    this.readWhole(target.from, rel).then(
+    const shown = () => this.target !== undefined && keyOf(this.target) === key;
+    lanes.run(() => (shown() ? this.readWhole(target.from, rel) : Promise.resolve(undefined))).then(
       (file) => {
-        if (!this.target || keyOf(this.target) !== key) return;
+        if (!file || !shown()) return;
         if (file.base64 !== undefined) img.src = `data:${file.mime ?? "application/octet-stream"};base64,${file.base64}`;
         else if (file.text !== undefined && imageKind(rel) === "SVG") img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(file.text)}`;
         else instead(viewerNote(file) || "not an image this viewer draws");
@@ -990,6 +1009,7 @@ export class FileViewer {
     if (doc && !nodes.some((n) => n.contains(doc.frame))) {
       this.doc = undefined;
       this.drawNote = undefined;
+      this.dropPage(doc);
     }
     const media = this.media;
     if (media && !nodes.some((n) => n.contains(media.frame))) {
@@ -1001,23 +1021,29 @@ export class FileViewer {
 
   /**
    * An HTML file drawn as a page: in the document frame the host serves, its scripts running,
-   * once the frame says it is ready and the page is made whole (`source` is its text, or
-   * undefined when only part of it came, and it is read whole); on a host that serves none, in
-   * a frame sandboxed to nothing, its scripts off, saying so.
+   * once the frame says it is ready and the page is made (`source` is its text, or undefined
+   * when only part of it came, and it is read whole), what it shows coming after it as it is
+   * read (loadPage); on a host that serves none, made whole, in a frame sandboxed to nothing,
+   * its scripts off, saying so.
    */
   private page(target: ViewerTarget, source: string | undefined): HTMLElement {
     const box = el("div", "viewer-html");
     const frame = el("iframe");
     frame.title = target.rel.slice(target.rel.lastIndexOf("/") + 1);
     box.append(frame);
-    const read = (rel: string) => this.asset(target.from, rel);
-    const page = (source !== undefined ? Promise.resolve(source) : read(target.rel).then((a) => (a === undefined ? "" : "text" in a ? a.text : new TextDecoder().decode(bytesOf(a.base64)))))
-      .then((html) => inlineDocument(html, target.rel, read))
-      .catch((e: unknown): DrawnPage => ({ html: "", missing: [], capped: false, failed: e instanceof ViewRpcError ? fileErrorWords(e.code, e.message) : e instanceof Error ? e.message : String(e) }));
+    const files = new PageFiles((rel) => this.asset(target.from, rel));
     const docFrame = this.opts?.docFrame;
+    const page = (source !== undefined ? Promise.resolve(source) : this.asset(target.from, target.rel).then((a) => (a === undefined ? "" : "text" in a ? a.text : new TextDecoder().decode(bytesOf(a.base64)))))
+      .then((html): Promise<DrawnPage> => inlineDocument(html, target.rel, files, docFrame !== undefined))
+      .catch((e: unknown): DrawnPage => ({ html: "", missing: [], capped: false, loads: [], failed: e instanceof ViewRpcError ? fileErrorWords(e.code, e.message) : e instanceof Error ? e.message : String(e) }));
     if (docFrame) {
       frame.setAttribute("sandbox", "allow-scripts");
-      this.doc = { frame, page, sent: false };
+      const doc: DocFrame = { frame, page, sent: false, files, ready: false, out: [], left: 0, streams: [], gone: false };
+      this.doc = doc;
+      void page.then((p) => {
+        doc.drawn = p;
+        return this.loadPage(doc, target, p.loads);
+      });
       frame.src = docFrame;
     } else {
       frame.setAttribute("sandbox", "");
@@ -1096,14 +1122,101 @@ export class FileViewer {
     this.update();
   }
 
-  /** The page made whole, into the document frame that said it is ready, once. */
+  /** The page, into the document frame that said it is ready, once. */
   private async sendDoc(doc: DocFrame): Promise<void> {
     if (doc.sent) return;
     doc.sent = true;
     const p = await doc.page;
     if (this.doc !== doc) return;
+    doc.drawn ??= p;
     doc.frame.contentWindow?.postMessage({ cophylaDoc: p.html }, "*");
-    this.noteDrawn(p);
+    this.pageNote(doc);
+  }
+
+  /**
+   * What a page shows from its folder, each file sent to it as it comes: a video or a sound the
+   * host streams as the host's URL, first, since opening a stream reads next to nothing; the rest
+   * read whole (a video too, where the host streams none), a few at a time, in the page's order.
+   */
+  private async loadPage(doc: DocFrame, target: ViewerTarget, loads: PageLoad[]): Promise<void> {
+    if (loads.length === 0 || doc.gone) return;
+    doc.left = loads.length;
+    this.pageNote(doc);
+    const order = this.streams() ? [...loads.filter((l) => l.media), ...loads.filter((l) => !l.media)] : loads;
+    await Promise.all(
+      order.map(async (load) => {
+        const asset = await this.pageAsset(doc, target.from, load).catch(() => undefined);
+        if (doc.gone) return;
+        if (asset) this.post(doc, asset.msg, asset.transfer);
+        doc.left--;
+        this.pageNote(doc);
+      }),
+    );
+  }
+
+  /** One file a page shows, as sent to it; none when it cannot be had, which the page's files say. */
+  private async pageAsset(doc: DocFrame, from: ViewerSource, load: PageLoad): Promise<{ msg: unknown; transfer: Transferable[] } | undefined> {
+    const media = load.media ? mediaKind(load.rel) : undefined;
+    if (media && this.streams()) {
+      const url = await doc.files.lanes.run(() => (doc.gone ? Promise.resolve(undefined) : this.pageStream(doc, from, load.rel, media.type))).catch(() => undefined);
+      if (url !== undefined) return { msg: { cophylaAsset: { id: load.id, url } }, transfer: [] };
+      if (doc.gone) return undefined;
+    }
+    const asset = await doc.files.get(load.rel);
+    if (!asset || doc.gone) return undefined;
+    const { bytes, type } = assetBytes(asset, load.rel);
+    return { msg: { cophylaAsset: { id: load.id, bytes, type } }, transfer: [bytes.buffer] };
+  }
+
+  /** A video or a sound a page shows, opened as a stream of the host's: its URL, the stream kept to be closed with the page. */
+  private async pageStream(doc: DocFrame, from: ViewerSource, rel: string, type: string): Promise<string | undefined> {
+    const head = await this.request(from, { path: rel });
+    if (doc.gone) return undefined;
+    const name = rel.slice(rel.lastIndexOf("/") + 1) || rel;
+    const node = this.opts?.node;
+    const opened = await this.rpc.request<{ id: string; url: string }>("host.media", { op: "open", read: this.readOf(from, rel), size: head.size, modified: head.modified, mime: type, name, ...(node ? { node } : {}) });
+    if (doc.gone) {
+      this.closeStream(opened.id);
+      return undefined;
+    }
+    doc.streams.push(opened.id);
+    return opened.url;
+  }
+
+  /** To the page's script once it said it is ready, held till then. */
+  private post(doc: DocFrame, msg: unknown, transfer: Transferable[]): void {
+    if (!doc.ready) {
+      doc.out.push({ msg, transfer });
+      return;
+    }
+    doc.frame.contentWindow?.postMessage(msg, "*", transfer);
+  }
+
+  /** The page's script is ready: what came for it before goes now. */
+  private pageReady(doc: DocFrame): void {
+    if (doc.ready) return;
+    doc.ready = true;
+    for (const o of doc.out.splice(0)) this.post(doc, o.msg, o.transfer);
+  }
+
+  /** The page went: what it held is let go, and the host's streams of its videos closed. */
+  private dropPage(doc: DocFrame): void {
+    doc.gone = true;
+    doc.out = [];
+    for (const id of doc.streams.splice(0)) this.closeStream(id);
+  }
+
+  /** What the viewer says of a page drawn: how much of what it shows is still coming, then what could not be put in. */
+  private pageNote(doc: DocFrame): void {
+    const p = doc.drawn;
+    if (this.doc !== doc || !p) return;
+    if (doc.left > 0 && p.failed === undefined) {
+      const total = p.loads.length;
+      this.drawNote = `Loading what the page shows… ${total - doc.left} of ${total}`;
+      this.update();
+      return;
+    }
+    this.noteDrawn({ ...p, missing: [...doc.files.missing], capped: doc.files.capped });
   }
 
   /** What the viewer says of a page drawn: what it could not put in, and why its scripts are off. */

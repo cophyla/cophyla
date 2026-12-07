@@ -442,7 +442,10 @@ export class Outbound {
         { log: this.log, closeSocket: (code, reason) => sock.sock.close(code, reason), now: this.now() },
       );
       this.peer = peer;
-      this.linkBuffered = sock.sock.buffered;
+      // what the relay holds unsent, and what waits for room on the data channel
+      const raw = sock.sock;
+      const link = sock.link;
+      this.linkBuffered = link ? () => (raw.buffered?.() ?? 0) + link.backlog : raw.buffered;
       this.switchable = sock.link;
       this.linkedInfo = { primary: j.primary, epoch: j.epoch, tz: j.tz, linkId: j.linkId, endpoint, via: target.kind };
       peer.onClose((reason) => this.onClosed(peer, reason));

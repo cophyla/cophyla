@@ -17,8 +17,13 @@
 // the other's channel frames it took, and holds what it sends until the other's fallback
 // says how many of its own arrived; the rest go again on the relay as `link.replay`, taken
 // once each by their number, and then the held frames. The side that hears a fallback first
-// falls back itself. More than 8 MiB sent on the channel and not acknowledged ends the link
-// (4408): a replay that large would stall the relay for everything else.
+// falls back itself.
+//
+// At most 8 MiB is on the channel and not acknowledged, so a fallback never replays more on
+// the relay: a frame past it waits, numbered, and goes as the other side's acks make room (a
+// burst of answers, a page's files read at once). A side acks each MiB it takes as it takes it,
+// besides every second, so a channel that carries more than that a second is never held to it.
+// Frames waiting and on the channel past 128 MiB end the link (4408): the channel has stopped.
 
 import type { Logger } from "../log.ts";
 
@@ -48,13 +53,20 @@ export interface SwitchableLinkDeps {
   /** Milliseconds on a clock that only moves forward; the monotonic one by default. */
   now?: () => number;
   ackMs?: number;
+  ackBytes?: number;
   silenceMs?: number;
   replayCapBytes?: number;
+  backlogCapBytes?: number;
 }
 
 export const ACK_MS = 1000;
+/** Bytes of the other side's frames taken that are acknowledged at once, not at the next second's ack. */
+export const ACK_BYTES = 1024 * 1024;
 export const SILENCE_MS = 3000;
+/** Bytes on the channel and not acknowledged at most: what a fallback replays on the relay. A frame past it waits. */
 export const REPLAY_CAP_BYTES = 8 * 1024 * 1024;
+/** Bytes held for the channel at most, waiting and on it: past them the link ends. */
+export const BACKLOG_CAP_BYTES = 128 * 1024 * 1024;
 export const LINK_TOO_FAR_BEHIND = 4408;
 
 const REAL_TIMERS: SwitchTimers = {
@@ -82,12 +94,18 @@ export class SwitchableLink {
   /** Where this side's frames go: the relay, the channel, or held until the other side's fallback. */
   private out: "relay" | "direct" | "held" = "relay";
   private sent = 0;
+  /** This side's frames on the channel and not acknowledged, and their bytes. */
   private unacked: { n: number; f: string }[] = [];
   private unackedBytes = 0;
+  /** Its frames numbered for the channel and waiting for room on it, and their bytes. */
+  private waiting: { n: number; f: string }[] = [];
+  private waitingBytes = 0;
   private held: string[] = [];
   /** The other side said `link.switch`: its frames come on the channel. */
   private inFromChannel = false;
   private received = 0;
+  /** Bytes of the other side's frames taken since this side's last ack. */
+  private takenSinceAck = 0;
   private early: { n: number; f: string }[] = [];
   private channel?: LinkChannel;
   private acked = false;
@@ -118,6 +136,11 @@ export class SwitchableLink {
     return this.channel !== undefined;
   }
 
+  /** Bytes of frames waiting for room on the channel, which the link holds unsent. */
+  get backlog(): number {
+    return this.waitingBytes;
+  }
+
   // --- the RpcPeer's side -----------------------------------------------------------------------
 
   /** A frame from the link's peer; `urgent` is the relay's to heed (the channel's frames are numbered, in order). */
@@ -130,18 +153,33 @@ export class SwitchableLink {
         this.held.push(text);
         return true;
       case "direct": {
-        const n = ++this.sent;
-        this.unacked.push({ n, f: text });
-        this.unackedBytes += text.length;
-        if (this.unackedBytes > (this.deps.replayCapBytes ?? REPLAY_CAP_BYTES)) {
-          this.log.warn("the direct channel fell too far behind; the link ends", { unacked: this.unacked.length, bytes: this.unackedBytes });
+        if (this.unackedBytes + this.waitingBytes + text.length > (this.deps.backlogCapBytes ?? BACKLOG_CAP_BYTES)) {
+          this.log.warn("the direct channel fell too far behind; the link ends", { unacked: this.unacked.length, waiting: this.waiting.length, bytes: this.unackedBytes + this.waitingBytes });
           this.shut();
           this.deps.close(LINK_TOO_FAR_BEHIND, "the direct channel fell too far behind");
           return false;
         }
-        this.channel!.send(frame("link.replay", { n, f: text }));
+        this.waiting.push({ n: ++this.sent, f: text });
+        this.waitingBytes += text.length;
+        this.pump();
         return true;
       }
+    }
+  }
+
+  /** Frames waiting go on the channel, in order, while there is room: a frame alone on it goes whatever its size. */
+  private pump(): void {
+    const channel = this.channel;
+    if (!channel || this.out !== "direct") return;
+    const cap = this.deps.replayCapBytes ?? REPLAY_CAP_BYTES;
+    while (this.waiting.length > 0) {
+      const next = this.waiting[0]!;
+      if (this.unacked.length > 0 && this.unackedBytes + next.f.length > cap) return;
+      this.waiting.shift();
+      this.waitingBytes -= next.f.length;
+      this.unacked.push(next);
+      this.unackedBytes += next.f.length;
+      channel.send(frame("link.replay", next));
     }
   }
 
@@ -205,6 +243,7 @@ export class SwitchableLink {
   }
 
   private sendAck(): void {
+    this.takenSinceAck = 0;
     this.channel?.send(frame("link.ack", { n: this.received }));
   }
 
@@ -239,9 +278,12 @@ export class SwitchableLink {
     if (n <= this.received) return;
     this.received = n;
     this.deps.deliver(f);
+    // a MiB taken is said at once: the other side's frames waiting for room go on
+    this.takenSinceAck += f.length;
+    if (this.takenSinceAck >= (this.deps.ackBytes ?? ACK_BYTES)) this.sendAck();
   }
 
-  /** The other side took this side's frames up to `n`. */
+  /** The other side took this side's frames up to `n`: those waiting go on in the room it made. */
   private peerTook(n: number): void {
     let drop = 0;
     while (drop < this.unacked.length && this.unacked[drop]!.n <= n) {
@@ -249,6 +291,7 @@ export class SwitchableLink {
       drop++;
     }
     if (drop > 0) this.unacked.splice(0, drop);
+    this.pump();
   }
 
   // --- falling back -----------------------------------------------------------------------------
@@ -277,9 +320,12 @@ export class SwitchableLink {
   private peerFellBack(took: number): void {
     // the other side lost the channel first: this side falls back too, and says how far it got
     if (this.channel) this.lose("the other side fell back");
-    for (const u of this.unacked) if (u.n > took) this.deps.relay(frame("link.replay", { n: u.n, f: u.f }));
+    // what the channel lost, then what never went on it, each as the number it has
+    for (const u of [...this.unacked, ...this.waiting]) if (u.n > took) this.deps.relay(frame("link.replay", { n: u.n, f: u.f }));
     this.unacked = [];
     this.unackedBytes = 0;
+    this.waiting = [];
+    this.waitingBytes = 0;
     if (this.out !== "relay") {
       this.out = "relay";
       for (const t of this.held.splice(0)) this.deps.relay(t);
