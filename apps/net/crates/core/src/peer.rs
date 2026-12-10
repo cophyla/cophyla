@@ -4,7 +4,7 @@
 //! core feeds it datagrams and sends what it hands back.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
@@ -27,7 +27,7 @@ use rtc::statistics::StatsSelector;
 
 use crate::path::{classify, CandidateKind, Ends};
 use crate::predict::Predictor;
-use crate::window::Window;
+use crate::window::{Memory, Window, RECEIVE_WINDOW};
 
 /// ICE's clocks when neither the peer nor the configuration says.
 pub const DEFAULT_DISCONNECTED: Duration = Duration::from_secs(5);
@@ -101,12 +101,21 @@ pub struct Peer {
 
 impl Peer {
     pub fn new(id: &str, predict: u16, ice: IceTimeouts, now: Instant) -> Result<Peer, Error> {
+        Peer::with_receive_window(id, predict, ice, now, RECEIVE_WINDOW)
+    }
+
+    /// As `new`, its SCTP advertising that it takes `receive` bytes unacknowledged (an older
+    /// helper's 1 MiB, in the tests).
+    pub fn with_receive_window(id: &str, predict: u16, ice: IceTimeouts, now: Instant, receive: usize) -> Result<Peer, Error> {
         let ufrag = random(8);
         let pwd = random(24);
         let ms = |v: Option<u64>, d: Duration| v.map(Duration::from_millis).unwrap_or(d);
         let setting = SettingEngineBuilder::new()
             .with_ice_credentials(ufrag.clone(), pwd)
             .with_ice_timeouts(Some(ms(ice.disconnected_ms, DEFAULT_DISCONNECTED)), Some(ms(ice.failed_ms, DEFAULT_FAILED)), Some(ms(ice.keepalive_ms, DEFAULT_KEEPALIVE)))
+            // what a sender to this peer may have unacknowledged: past the library's 1 MiB, so a
+            // window an ocean away is not held to 1 MiB a round trip
+            .with_sctp_max_receive_buffer_size(receive as u32)
             .build();
         let pc = RTCPeerConnectionBuilder::new().with_configuration(RTCConfigurationBuilder::new().build()).with_setting_engine(setting).build(now)?;
         Ok(Peer {
@@ -298,6 +307,29 @@ impl Peer {
     /// The send window now, and the least delay it has seen.
     pub fn window(&self) -> (usize, Option<Duration>) {
         (self.window.size(), self.window.base())
+    }
+
+    /// What the send window learned of the path, to start a later channel on it from.
+    pub fn window_memory(&self) -> Memory {
+        self.window.memory()
+    }
+
+    /// Starts the send window climbing toward what one on the same path learned.
+    pub fn resume_window(&mut self, m: Memory) {
+        self.window.resume(m);
+    }
+
+    /// What the send window's memory of this path is kept by: the far end's address on the
+    /// selected pair, unless either end goes through TURN (a relay's address is shared by
+    /// computers on other lines, and a relayed path is not the direct one).
+    pub fn memory_key(&mut self) -> Option<IpAddr> {
+        let pair = self.pc.sctp()?.transport().ice_transport().get_selected_candidate_pair()?;
+        let (l, r) = (pair.local(), pair.remote());
+        let relayed = |typ: String| CandidateKind::parse(&typ) == Some(CandidateKind::Relay);
+        if relayed(l.typ.to_string()) || relayed(r.typ.to_string()) {
+            return None;
+        }
+        r.address.parse().ok()
     }
 
     /// Bytes waiting here and handed to the channel that the far end has not acknowledged.

@@ -24,6 +24,7 @@ use crate::gather::{is_global_v6, local_addresses, GatherOptions};
 use crate::peer::{bytes, Out, Peer};
 use crate::portmap::PortMap;
 use crate::route::{Owner, Router};
+use crate::window::Memories;
 use crate::stun::{binding_request, mapped_address, parse_server, TxId};
 
 /// A request cophylad makes; each gets exactly one `Output::Reply` with its id.
@@ -183,6 +184,8 @@ pub struct Core {
     socks: Vec<Sock>,
     dgrams: mpsc::Sender<Datagram>,
     peers: HashMap<String, Live>,
+    /// What peers' send windows learned, by the far end's address, for channels opened to it again.
+    memories: Memories,
     router: Router,
     servers: Vec<SocketAddr>,
     reflexive: HashMap<SocketAddr, SocketAddr>,
@@ -227,6 +230,7 @@ impl Core {
             socks: Vec::new(),
             dgrams,
             peers: HashMap::new(),
+            memories: Memories::default(),
             router: Router::new(),
             servers: Vec::new(),
             reflexive: HashMap::new(),
@@ -685,8 +689,23 @@ impl Core {
         }
     }
 
+    /// A channel just opened starts its send window from what one to the same address learned.
+    fn resume_window(&mut self, id: &str, now: Instant) {
+        let Some(live) = self.peers.get_mut(id) else { return };
+        let Ok(Some(ip)) = catch_unwind(AssertUnwindSafe(|| live.peer.memory_key())) else { return };
+        if let Some(m) = self.memories.get(ip, now) {
+            live.peer.resume_window(m);
+            let (size, base) = live.peer.window();
+            log("info", "peer window resumed", json!({ "peer": id, "window": size, "baseMs": base.map(|b| b.as_millis() as u64) }));
+        }
+    }
+
     fn remove_peer(&mut self, id: &str, now: Instant) {
         let Some(mut live) = self.peers.remove(id) else { return };
+        // what its window learned outlives it, for a channel opened to the same address again
+        if let Ok(Some(ip)) = catch_unwind(AssertUnwindSafe(|| live.peer.memory_key())) {
+            self.memories.put(ip, live.peer.window_memory(), now);
+        }
         let mut outs = Vec::new();
         let _ = catch_unwind(AssertUnwindSafe(|| {
             live.peer.close();
@@ -769,6 +788,7 @@ impl Core {
                     }
                     Out::Open => {
                         log("info", "peer open", json!({ "peer": id }));
+                        self.resume_window(&id, now);
                         self.emit(Output::Open(PeerRef { peer: id.clone() }));
                     }
                     Out::Data(data) => self.emit(Output::Data(PeerFrame { peer: id.clone(), data })),
@@ -807,6 +827,9 @@ impl Core {
                 let path = catch_unwind(AssertUnwindSafe(|| live.peer.path(now, mapped))).ok().flatten();
                 let early = now.duration_since(live.peer.created) < Duration::from_secs(12);
                 live.peer.next_path_at = now + if early { PATH_EARLY } else { PATH_PERIOD };
+                if let Ok(Some(ip)) = catch_unwind(AssertUnwindSafe(|| live.peer.memory_key())) {
+                    self.memories.put(ip, live.peer.window_memory(), now);
+                }
                 if let Some((kind, local, remote, rtt)) = path {
                     let key = (kind, local.clone(), remote.clone());
                     let changed = live.peer.last_path.as_ref() != Some(&key);

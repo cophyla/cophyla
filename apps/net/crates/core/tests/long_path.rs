@@ -7,7 +7,9 @@
 //! there and back the least window carries 0.95 MB/s and the moving one several times that;
 //! through a bottleneck with a shallow queue that drops what overflows it, one with a deep queue,
 //! and random loss, the moving window carries no less and never stalls for SCTP's retransmission
-//! timer the way a large fixed window does.
+//! timer the way a large fixed window does. A channel opened again on the same path, its window
+//! resumed from what the last one learned, is fast from its first seconds, where a new one is
+//! still growing.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -16,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use bytes::BytesMut;
 use net_core::peer::{Out, Peer};
-use net_core::window::{SEND_WINDOW_MAX, SEND_WINDOW_MIN};
+use net_core::window::{Memory, RECEIVE_WINDOW, SEND_WINDOW_MAX, SEND_WINDOW_MIN};
 use net_proto::{IceTimeouts, MAX_FRAME};
 use rtc::peer_connection::transport::{CandidateConfig, CandidateHostConfig, RTCIceCandidate};
 use rtc::shared::{TaggedBytesMut, TransportContext, TransportProtocol};
@@ -83,6 +85,9 @@ struct Run {
     rate: f64,
     stall: Duration,
     window: usize,
+    memory: Memory,
+    /// What the core keeps the sender's memory by: the far end's address on a direct pair.
+    key: Option<std::net::IpAddr>,
 }
 
 const MB: f64 = 1024.0 * 1024.0;
@@ -97,9 +102,19 @@ fn host(peer: &mut Peer, addr: SocketAddr) -> net_proto::Candidate {
 
 /// Sends for `seconds` of the virtual clock once the channel is open, over `path` both ways.
 fn run(path: &Path, send: Send, seconds: u64) -> Run {
+    run_from(path, send, seconds, None)
+}
+
+/// As `run`, the sender's window resumed, once the channel opens, from what one learned before.
+fn run_from(path: &Path, send: Send, seconds: u64, resume: Option<Memory>) -> Run {
+    run_to(path, send, seconds, resume, RECEIVE_WINDOW)
+}
+
+/// As `run_from`, the far end's SCTP taking `far_receive` bytes unacknowledged.
+fn run_to(path: &Path, send: Send, seconds: u64, resume: Option<Memory>, far_receive: usize) -> Run {
     let t0 = Instant::now();
     let addrs: [SocketAddr; 2] = ["10.0.0.1:5000".parse().unwrap(), "10.0.0.2:6000".parse().unwrap()];
-    let mut peers = [Peer::new("to-b", 0, IceTimeouts::default(), t0).unwrap(), Peer::new("to-a", 0, IceTimeouts::default(), t0).unwrap()];
+    let mut peers = [Peer::new("to-b", 0, IceTimeouts::default(), t0).unwrap(), Peer::with_receive_window("to-a", 0, IceTimeouts::default(), t0, far_receive).unwrap()];
     if let Send::Fixed(size) = send {
         peers[0].fix_window(t0, size);
     }
@@ -150,7 +165,14 @@ fn run(path: &Path, send: Send, seconds: u64) -> Run {
                             flight.push(Reverse((at, seq, to, addrs[i], d.message.to_vec())));
                         }
                     }
-                    Out::Open if i == 0 => opened = opened.or(Some(now)),
+                    Out::Open if i == 0 => {
+                        if opened.is_none() {
+                            if let Some(m) = resume {
+                                peers[0].resume_window(m);
+                            }
+                        }
+                        opened = opened.or(Some(now));
+                    }
                     Out::Data(text) => {
                         if opened.is_some_and(|o| now >= o) {
                             received += text.len();
@@ -190,7 +212,7 @@ fn run(path: &Path, send: Send, seconds: u64) -> Run {
         let next = next.unwrap_or(now + Duration::from_millis(1));
         now = if next > now { next } else { now + Duration::from_micros(100) };
     }
-    Run { rate: received as f64 / seconds as f64, stall, window: peers[0].window().0 }
+    Run { rate: received as f64 / seconds as f64, stall, window: peers[0].window().0, memory: peers[0].window_memory(), key: peers[0].memory_key() }
 }
 
 fn say(name: &str, what: &str, r: &Run) {
@@ -246,4 +268,44 @@ fn nearer_by_it_carries_no_less() {
     assert!(moving.rate >= least.rate, "{} vs {}", moving.rate / MB, least.rate / MB);
     let (least, moving) = compare("clean, 2 ms", &Path { delay_ms: 1, rate: 12.5e6, queue: 256e3, loss: 0.0 }, 6);
     assert!(moving.rate >= least.rate * 0.95, "{} vs {}", moving.rate / MB, least.rate / MB);
+}
+
+#[test]
+fn a_channel_opened_again_on_the_same_path_is_fast_from_its_first_seconds() {
+    // 138 ms there and back, 100 Mbit/s: the first five seconds of a new channel, and of one
+    // resumed from what the last learned (its first second is the new channel's SCTP starting,
+    // which no window skips)
+    let clean = Path { delay_ms: 69, rate: 12.5e6, queue: 2e6, loss: 0.0 };
+    let learned = run(&clean, Send::Moving, 12);
+    assert!(learned.key.is_some(), "a direct pair's far end is what its memory is kept by");
+    assert!(learned.memory.size > SEND_WINDOW_MIN, "{:?}", learned.memory);
+    let fresh = run(&clean, Send::Moving, 5);
+    let resumed = run_from(&clean, Send::Moving, 5, Some(learned.memory));
+    say("clean, 138 ms, first 5 s", "new channel", &fresh);
+    say("clean, 138 ms, first 5 s", "resumed channel", &resumed);
+    assert!(resumed.rate > 1.2 * fresh.rate, "{} vs {}", resumed.rate / MB, fresh.rate / MB);
+    // through the shallow queue, resumed where it was full: still no stall, and no slower
+    let shallow = Path { delay_ms: 69, rate: 4e6, queue: 64e3, loss: 0.0 };
+    let learned = run(&shallow, Send::Moving, 12);
+    let fresh = run(&shallow, Send::Moving, 6);
+    let resumed = run_from(&shallow, Send::Moving, 6, Some(learned.memory));
+    say("4 MB/s, 64 KB queue, first 6 s", "new channel", &fresh);
+    say("4 MB/s, 64 KB queue, first 6 s", "resumed channel", &resumed);
+    assert!(resumed.stall < Duration::from_millis(900), "{:?}", resumed.stall);
+    assert!(resumed.rate >= fresh.rate, "{} vs {}", resumed.rate / MB, fresh.rate / MB);
+}
+
+#[test]
+fn to_an_older_helper_that_takes_1_mib_it_carries_what_1_mib_does_and_no_more_waits() {
+    // 138 ms there and back, 100 Mbit/s: 1 MiB a round trip is the most an older far end takes
+    let clean = Path { delay_ms: 69, rate: 12.5e6, queue: 2e6, loss: 0.0 };
+    let old = run_to(&clean, Send::Fixed(1024 * 1024), 12, None, 1024 * 1024);
+    let moving = run_to(&clean, Send::Moving, 12, None, 1024 * 1024);
+    let new = run(&clean, Send::Moving, 12);
+    say("clean, 138 ms, to a 1 MiB far end", "1 MiB fixed window", &old);
+    say("clean, 138 ms, to a 1 MiB far end", "moving window", &moving);
+    say("clean, 138 ms, to a 4 MiB far end", "moving window", &new);
+    assert!(moving.window <= 1024 * 1024 + 4 * 16 * 1024, "{}", moving.window);
+    assert!(moving.stall < Duration::from_millis(900), "{:?}", moving.stall);
+    assert!(new.rate >= moving.rate, "{} vs {}", new.rate / MB, moving.rate / MB);
 }

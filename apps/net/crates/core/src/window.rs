@@ -13,14 +13,28 @@
 //! recovers from only by its timer. The steps are small for that reason too: a round's delay
 //! tells of the window a round before, and what the window may run past full in that time
 //! must fit in a small queue.
+//!
+//! What a window learned outlives its channel (`Memory`): a channel opened again to the same
+//! address, within half an hour, climbs back two frames a round to three quarters of the window
+//! the last one reached, holding through the rounds its new SCTP is still catching up in, where
+//! a window that knows nothing grows about a frame a round past what each round carried
+//! (`Memories`, kept by the core per address: computers behind one address share its line). It
+//! never jumps there: a new channel's SCTP starts its own congestion window small and doubles
+//! it in bursts, and a burst of more than a few frames through a shallow queue loses packets this
+//! SCTP recovers only on its timer (three frames a round did, in the tests).
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 /// The least window: all there is at first, and plenty near by.
 pub const SEND_WINDOW_MIN: usize = 128 * 1024;
-/// The most: the receive buffer the far end's SCTP advertises, past which nothing more goes out.
-pub const SEND_WINDOW_MAX: usize = 1024 * 1024;
+/// The most: the receive buffer a peer's SCTP advertises (RECEIVE_WINDOW, set in peer.rs), past
+/// which nothing more goes out. An older helper advertises 1 MiB; SCTP holds the rest back, which
+/// the window reads as waiting and gives up.
+pub const SEND_WINDOW_MAX: usize = 4 * 1024 * 1024;
+/// What each peer's SCTP advertises it takes: the window a sender to it may reach.
+pub const RECEIVE_WINDOW: usize = SEND_WINDOW_MAX;
 /// A frame of the largest size, the unit the queue is reckoned in.
 const FRAME: usize = 16 * 1024;
 /// The window grows by up to this a round while nothing waits, and by a frame while a little does.
@@ -29,12 +43,49 @@ const GROW_STEP: usize = 2 * FRAME;
 const QUEUE_MOST: usize = 2 * FRAME;
 /// Waiting bytes under which nothing is said to wait.
 const QUEUE_NONE: usize = FRAME / 4;
-/// How far past what the path is found to carry in its least delay the window may go.
+/// How far past what the path is found to carry in its least delay the window may go: a round's
+/// growth once the path's rate is known. Two frames overran a 64 KB router queue in the tests.
 const PAST_FULL: usize = FRAME;
 /// How long the least delay stands: a path that got slower is learned again after it.
 const BASE_KEEP: Duration = Duration::from_secs(30);
 /// The shortest wait with nothing acknowledged that counts as a stall.
 const STALL_FLOOR: Duration = Duration::from_millis(250);
+/// How long what a window learned is kept for a channel opened again.
+pub const MEMORY_KEEP: Duration = Duration::from_secs(30 * 60);
+/// What a resumed window climbs by a round, toward where the one before it got.
+const CLIMB_STEP: usize = GROW_STEP;
+/// The most rounds a climb lasts: a path that changed since is then the usual rounds' to learn.
+const CLIMB_ROUNDS: u32 = 40;
+
+/// What a window learned of its path: where it got to, the least delay and the most rate seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Memory {
+    pub size: usize,
+    pub base: Option<Duration>,
+    pub rate: Option<f64>,
+}
+
+/// What windows learned, by the far end's address, each kept MEMORY_KEEP from when it was put.
+#[derive(Default)]
+pub struct Memories {
+    by: HashMap<IpAddr, (Memory, Instant)>,
+}
+
+impl Memories {
+    /// What a window to `ip` learned, as of `now`; the least window's says nothing and is not kept.
+    pub fn put(&mut self, ip: IpAddr, m: Memory, now: Instant) {
+        self.by.retain(|_, (_, at)| now.duration_since(*at) < MEMORY_KEEP);
+        if m.size > SEND_WINDOW_MIN || m.rate.is_some() {
+            self.by.insert(ip, (m, now));
+        }
+    }
+
+    /// What a window to `ip` learned, when it is recent enough to start from.
+    pub fn get(&mut self, ip: IpAddr, now: Instant) -> Option<Memory> {
+        self.by.retain(|_, (_, at)| now.duration_since(*at) < MEMORY_KEEP);
+        self.by.get(&ip).map(|(m, _)| *m)
+    }
+}
 
 pub struct Window {
     size: usize,
@@ -56,6 +107,10 @@ pub struct Window {
     round_sum: Duration,
     round_n: u32,
     limited: bool,
+    /// Whether a stall halved the window in the round under way.
+    round_stalled: bool,
+    /// What the window had learned as of the last round no stall halved it in.
+    kept: Memory,
     /// When the round began and what was released by then: what it released, over how long, is its rate.
     round_start: Instant,
     round_acked: u64,
@@ -65,6 +120,9 @@ pub struct Window {
     /// When SCTP last released bytes, and whether the stall since has been answered.
     last_progress: Instant,
     stalled: bool,
+    /// A resumed window's climb: its goal (three quarters of where the one before it got), the
+    /// rounds it has left, and what it resumed from.
+    climb_to: Option<(usize, u32, Memory)>,
 }
 
 impl Window {
@@ -83,12 +141,15 @@ impl Window {
             round_sum: Duration::ZERO,
             round_n: 0,
             limited: false,
+            round_stalled: false,
+            kept: Memory { size: SEND_WINDOW_MIN, base: None, rate: None },
             round_start: now,
             round_acked: 0,
             rate: None,
             period_rate: None,
             last_progress: now,
             stalled: false,
+            climb_to: None,
         }
     }
 
@@ -104,6 +165,29 @@ impl Window {
     /// The least delay seen, the path with nothing queued on it.
     pub fn base(&self) -> Option<Duration> {
         self.base
+    }
+
+    /// What this window learned of its path, as of the last round no stall halved it in: a
+    /// channel that ends in a stall (the far end frozen, its link about to drop) is remembered
+    /// for what it carried before it. While it climbs back to what one before it learned, that:
+    /// a channel that drops again soon after, or idles, leaves it as it was.
+    pub fn memory(&self) -> Memory {
+        self.climb_to.map_or(self.kept, |(_, _, from)| from)
+    }
+
+    /// Climbs, from now on, toward three quarters of where a window on the same path got, CLIMB_STEP
+    /// a round while nothing waits on the path; its least delay and rate are known from the start
+    /// (renewed by this window's own rounds). A stall ends the climb.
+    pub fn resume(&mut self, m: Memory) {
+        if self.fixed {
+            return;
+        }
+        let to = (m.size - m.size / 4).min(SEND_WINDOW_MAX);
+        if to > self.size {
+            self.climb_to = Some((to, CLIMB_ROUNDS, m));
+        }
+        self.base = m.base;
+        self.rate = m.rate;
     }
 
     /// `bytes` handed to SCTP `now`.
@@ -147,6 +231,8 @@ impl Window {
             let wait = self.base.map_or(STALL_FLOOR, |b| (b * 2).max(STALL_FLOOR));
             if now.duration_since(self.last_progress) > wait {
                 self.stalled = true;
+                self.round_stalled = true;
+                self.climb_to = None;
                 self.size = (self.size / 2).max(SEND_WINDOW_MIN);
             }
         }
@@ -156,7 +242,11 @@ impl Window {
                 let span = now.duration_since(self.round_start).as_secs_f64();
                 let rate = if span > 0.0 { Some((acked - self.round_acked) as f64 / span) } else { None };
                 self.end_round(now, least, mean, rate);
+                if !self.round_stalled {
+                    self.kept = Memory { size: self.size, base: self.base, rate: self.rate };
+                }
             }
+            self.round_stalled = false;
             self.round_sum = Duration::ZERO;
             self.round_n = 0;
             self.round_end = self.handed;
@@ -184,6 +274,19 @@ impl Window {
         }
         let base = self.base.unwrap_or(least);
         let waiting = if mean.is_zero() { 0 } else { (self.size as f64 * mean.saturating_sub(base).as_secs_f64() / mean.as_secs_f64()) as usize };
+        if let Some((to, left, from)) = self.climb_to.filter(|(to, left, _)| self.size < *to && *left > 0) {
+            // below a window the path carried before, what waits is the new channel's SCTP still
+            // growing its own: the climb holds through it, never shrinking, and goes on once little
+            // waits; a stall ends it, and so do its rounds
+            self.climb_to = Some((to, left - 1, from));
+            // only while SCTP keeps up within a frame: what it holds back it sends in a burst
+            // once its own window doubles, and a small queue takes no burst of more
+            if self.limited && waiting <= FRAME {
+                self.size = (self.size + CLIMB_STEP).min(to);
+            }
+            return;
+        }
+        self.climb_to = None;
         if waiting > QUEUE_MOST {
             self.size = self.size.saturating_sub(waiting).max(SEND_WINDOW_MIN);
         } else if self.limited {
@@ -236,7 +339,7 @@ mod tests {
         assert_eq!(w.size(), SEND_WINDOW_MIN);
         drive(&mut w, &mut t, Duration::from_millis(138), 1);
         assert_eq!(w.size(), SEND_WINDOW_MIN + FRAME);
-        drive(&mut w, &mut t, Duration::from_millis(138), 60);
+        drive(&mut w, &mut t, Duration::from_millis(138), 300);
         assert_eq!(w.size(), SEND_WINDOW_MAX);
         assert_eq!(w.base(), Some(Duration::from_millis(138)));
     }
@@ -248,7 +351,45 @@ mod tests {
         let mut w = Window::new(t);
         drive_through(&mut w, &mut t, Duration::from_millis(138), 4e6, 80);
         let full = (4e6 * 0.138) as usize;
-        assert!(w.size() >= full - FRAME && w.size() <= full + 2 * FRAME, "{} vs {full}", w.size());
+        assert!(w.size() >= full - FRAME && w.size() <= full + PAST_FULL + FRAME, "{} vs {full}", w.size());
+    }
+
+    #[test]
+    fn a_window_on_the_same_path_climbs_back_to_three_quarters_of_what_one_learned() {
+        let mut t = Instant::now();
+        let mut w = Window::new(t);
+        drive_through(&mut w, &mut t, Duration::from_millis(138), 4e6, 80);
+        let m = w.memory();
+        assert!(m.size > SEND_WINDOW_MIN && m.base == Some(Duration::from_millis(138)) && m.rate.is_some(), "{m:?}");
+        let mut next = Window::new(t);
+        next.resume(m);
+        assert_eq!(next.size(), SEND_WINDOW_MIN, "it never jumps");
+        assert_eq!(next.base(), m.base);
+        assert_eq!(next.memory(), m, "what the last learned stands while it climbs");
+        // two frames a round back to three quarters of it, then on to where the path is full, no further
+        drive_through(&mut next, &mut t, Duration::from_millis(138), 4e6, 1);
+        assert_eq!(next.size(), SEND_WINDOW_MIN + CLIMB_STEP);
+        drive_through(&mut next, &mut t, Duration::from_millis(138), 4e6, 30);
+        assert!(next.size() <= m.size + PAST_FULL, "{} vs {}", next.size(), m.size);
+        assert!(next.size() >= m.size - m.size / 4);
+        // a fixed one keeps its size
+        let mut f = Window::fixed(t, SEND_WINDOW_MIN);
+        f.resume(m);
+        assert_eq!(f.size(), SEND_WINDOW_MIN);
+    }
+
+    #[test]
+    fn memories_are_kept_by_address_for_half_an_hour_and_the_least_window_is_not() {
+        let t = Instant::now();
+        let mut ms = Memories::default();
+        let a: IpAddr = "162.193.211.195".parse().unwrap();
+        let b: IpAddr = "188.26.212.208".parse().unwrap();
+        let learned = Memory { size: 900 * 1024, base: Some(Duration::from_millis(138)), rate: Some(4e6) };
+        ms.put(a, learned, t);
+        ms.put(b, Memory { size: SEND_WINDOW_MIN, base: None, rate: None }, t);
+        assert_eq!(ms.get(a, t + Duration::from_secs(60)), Some(learned));
+        assert_eq!(ms.get(b, t), None);
+        assert_eq!(ms.get(a, t + MEMORY_KEEP), None);
     }
 
     #[test]
@@ -269,6 +410,8 @@ mod tests {
         t += Duration::from_secs(1);
         w.outstanding(t, FRAME);
         assert_eq!(w.size(), size / 2, "once per stall");
+        // what it carried before the stall is what it remembers
+        assert_eq!(w.memory().size, size);
     }
 
     #[test]
