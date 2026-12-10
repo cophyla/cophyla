@@ -1,5 +1,5 @@
 {
-  "generatedAt": 1796897422897,
+  "generatedAt": 1796905218346,
   "releases": [
     {
       "component": "brain",
@@ -107,6 +107,23 @@
       "sha256": "a4dd69ea520954f6be0c22a7693866a2078bca8f568b98669f6a6edb40b19ad7",
       "signature": "ed25519:C92Nu+1XziZIzyZkJnCvyfA0J5GPqJtS1huBlHFCY3O0CNONHUpa5LL0H6TNhEafql2RS8Rd7PQQTc7BsiHLBA==",
       "publishedAt": 1791285528651
+    },
+    {
+      "component": "platform",
+      "name": "platform-0.35.3-windows-x64.tar.gz",
+      "version": "0.35.3",
+      "channel": "stable",
+      "os": "windows",
+      "arch": "x64",
+      "protocol": {
+        "min": 1,
+        "max": 1
+      },
+      "url": "https://github.com/cophyla/cophyla/releases/download/platform-v0.35.3/platform-0.35.3-windows-x64.tar.gz",
+      "size": 131144751,
+      "sha256": "c14e3ea3d4d0a9723d2acbe069cca7958b67c65e21bff6a4d15db11a2ce104d1",
+      "signature": "ed25519:8c4EFnBbxann6/BuPj+VAAPg14QPWyrb1dVBF7uBsgkueINsXMobF0zlzdh33DSAmrc/MTQlnzRwKleVQ7tpAw==",
+      "publishedAt": 1796903266363
     },
     {
       "component": "platform",
