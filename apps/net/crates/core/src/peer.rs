@@ -27,6 +27,7 @@ use rtc::statistics::StatsSelector;
 
 use crate::path::{classify, CandidateKind, Ends};
 use crate::predict::Predictor;
+use crate::window::Window;
 
 /// ICE's clocks when neither the peer nor the configuration says.
 pub const DEFAULT_DISCONNECTED: Duration = Duration::from_secs(5);
@@ -34,11 +35,6 @@ pub const DEFAULT_FAILED: Duration = Duration::from_secs(15);
 pub const DEFAULT_KEEPALIVE: Duration = Duration::from_secs(2);
 /// Unacknowledged bytes at which the channel reports low again.
 pub const BUFFERED_LOW: u32 = 64 * 1024;
-/// The most a peer hands SCTP before the far end acknowledged it; the rest waits here. SCTP
-/// recovers a burst lost from a large window only by its retransmission timer, whose floor is
-/// a second, so the window is kept small enough for fast retransmit to cover a loss.
-pub const SEND_WINDOW: usize = 128 * 1024;
-
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
 /// What a peer hands the core after it was driven.
@@ -99,6 +95,8 @@ pub struct Peer {
     /// Frames waiting for room in the send window, and their bytes.
     waiting: VecDeque<String>,
     waiting_bytes: usize,
+    /// How much may be handed to SCTP unacknowledged, as the path is found to take it.
+    window: Window,
 }
 
 impl Peer {
@@ -133,6 +131,7 @@ impl Peer {
             mid: None,
             waiting: VecDeque::new(),
             waiting_bytes: 0,
+            window: Window::new(now),
         })
     }
 
@@ -268,22 +267,37 @@ impl Peer {
         Ok(())
     }
 
-    /// Hands SCTP the waiting frames while the window has room.
+    /// Hands SCTP the waiting frames while the window has room, after telling the window what
+    /// SCTP released since.
     pub fn flush(&mut self, now: Instant) {
         let Some(id) = self.channel.filter(|_| self.open) else { return };
         let Some(mut dc) = self.pc.data_channel(id) else { return };
+        self.window.outstanding(now, dc.outstanding_bytes());
         while let Some(front) = self.waiting.front() {
-            if dc.outstanding_bytes() + front.len() > SEND_WINDOW && dc.outstanding_bytes() > 0 {
+            if dc.outstanding_bytes() + front.len() > self.window.size() && dc.outstanding_bytes() > 0 {
+                self.window.held();
                 break;
             }
             let data = self.waiting.pop_front().unwrap();
-            self.waiting_bytes -= data.len();
+            let len = data.len();
+            self.waiting_bytes -= len;
             if dc.send_text(now, data).is_err() {
                 self.waiting.clear();
                 self.waiting_bytes = 0;
                 break;
             }
+            self.window.handed(now, len);
         }
+    }
+
+    /// A window that never moves from `size`: how every peer sent before the window followed the path, for comparing.
+    pub fn fix_window(&mut self, now: Instant, size: usize) {
+        self.window = Window::fixed(now, size);
+    }
+
+    /// The send window now, and the least delay it has seen.
+    pub fn window(&self) -> (usize, Option<Duration>) {
+        (self.window.size(), self.window.base())
     }
 
     /// Bytes waiting here and handed to the channel that the far end has not acknowledged.
@@ -295,8 +309,8 @@ impl Peer {
         outstanding + self.waiting_bytes as u64
     }
 
-    /// Drains what the connection produced: datagrams to send, state changes, frames.
-    pub fn drain(&mut self, out: &mut Vec<Out>) {
+    /// Drains what the connection produced by `now`: datagrams to send, state changes, frames.
+    pub fn drain(&mut self, now: Instant, out: &mut Vec<Out>) {
         while let Some(event) = self.pc.poll_event() {
             match event {
                 RTCPeerConnectionEvent::OnConnectionStateChangeEvent(s) => {
@@ -317,7 +331,7 @@ impl Peer {
                 RTCPeerConnectionEvent::OnIceConnectionStateChangeEvent(s) => {
                     // ICE says disconnected before the connection does; the path is re-read then.
                     if s == RTCIceConnectionState::Connected || s == RTCIceConnectionState::Completed {
-                        self.next_path_at = Instant::now();
+                        self.next_path_at = now;
                     }
                 }
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) => {
@@ -337,7 +351,7 @@ impl Peer {
                     }
                     if !self.open {
                         self.open = true;
-                        self.next_path_at = Instant::now();
+                        self.next_path_at = now;
                         out.push(Out::Open);
                     }
                 }
@@ -363,9 +377,8 @@ impl Peer {
                 }
             }
         }
-        if !self.waiting.is_empty() {
-            self.flush(Instant::now());
-        }
+        // the window hears what SCTP released even with nothing waiting
+        self.flush(now);
         while let Some(d) = self.pc.poll_write() {
             out.push(Out::Datagram(d));
         }

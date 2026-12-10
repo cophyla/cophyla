@@ -8,5 +8,6 @@ pub mod portmap;
 pub mod predict;
 pub mod route;
 pub mod stun;
+pub mod window;
 
 pub use crate::core::{log, run, CoreError, Input, Output, Request};

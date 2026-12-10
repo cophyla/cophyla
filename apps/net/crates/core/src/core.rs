@@ -690,7 +690,7 @@ impl Core {
         let mut outs = Vec::new();
         let _ = catch_unwind(AssertUnwindSafe(|| {
             live.peer.close();
-            live.peer.drain(&mut outs);
+            live.peer.drain(now, &mut outs);
         }));
         let owner = Owner::Peer(id.to_string());
         for o in outs {
@@ -745,7 +745,7 @@ impl Core {
                     if live.peer.poll_timeout().is_some_and(|t| t <= now) {
                         live.peer.handle_timeout(now);
                     }
-                    live.peer.drain(&mut outs);
+                    live.peer.drain(now, &mut outs);
                 }));
                 if step.is_err() {
                     panicked = true;
