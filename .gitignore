@@ -4,6 +4,8 @@ node_modules/
 dist/
 # the controller's native web bundle, copied into the Android and iOS projects by `cap sync`
 apps/controller/dist-native/
+# the hosted page, as its static host takes it
+apps/controller/dist-web/
 *.tsbuildinfo
 # generated JSON Schema dump
 packages/protocol/schema/
@@ -48,3 +50,6 @@ apps/cophylad/models/
 sidecars/**/.venv/
 sidecars/**/__pycache__/
 sidecars/**/out/
+
+# what wrangler keeps while it runs the hosted page locally
+apps/controller/.wrangler/

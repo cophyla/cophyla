@@ -1875,6 +1875,11 @@ async function leavePrimary(): Promise<void> {
  */
 async function openRemote(node: string): Promise<void> {
   if (!state.scopes.includes("remote") || ui.opening.has(node)) return;
+  // nothing is asked of the machine when this host could not show it
+  if (state.hostElsewhere !== undefined) {
+    dispatch({ type: "error", message: state.hostElsewhere });
+    return;
+  }
   ui.opening.add(node);
   draw();
   try {

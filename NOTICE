@@ -35,6 +35,14 @@ Kokoro or Supertonic models. A node downloads one from where its makers publish 
 the app has shown the licences it comes under, and it is then the user's under those
 licences.
 
+The page at app.getcophyla.com carries es-module-lexer in its script, to find what a view's
+modules import:
+
+  es-module-lexer 3.0.5
+  https://github.com/guybedford/es-module-lexer
+  Copyright (C) 2018-2022 Guy Bedford. Licensed under the MIT License (licenses/es-module-lexer.txt
+  beside the page).
+
 The default view carries xterm.js and marked under `apps/cophylad/views/default/vendor/`,
 shipped unmodified (pinned by sha256 in `apps/cophylad/scripts/vendor-view.ts`), to draw
 terminals in the app and to read the markdown a model writes:

@@ -1,4 +1,5 @@
-// The page's own elements: the three screens, and under the view a thin bar: the menu button
+// The page's own elements: the screens (pairing, Start, the view, and on the hosted page what it
+// waits for before it has a view to show), and under the view a thin bar: the menu button
 // that shows or hides the view's rail at the left, the talk button in the middle, the speaker
 // and the ⋯ menu (the status line, Listen, Forget) at the right. It renders a `Chrome` and
 // turns taps into the calls `main.ts` wired it with. Everything else on the screen belongs to
@@ -22,8 +23,8 @@ export interface UiActions {
   pair(code: string, how: PairWith, address: NodeAddress | undefined): Promise<void>;
   /** A browser's key, as it was typed. */
   pairKey(key: string, how: PairWith): Promise<void>;
-  /** The native app's "Sign in with GitHub": the browser opens; the pairing finishes when the app is back. */
-  signIn(): Promise<void>;
+  /** "Sign in with GitHub": the native app opens the browser and the pairing finishes when the app is back; the hosted page goes and comes back itself. */
+  signIn(how: PairWith): Promise<void>;
   /** Reads a pasted invite: the name of the node it would join, or a word on why it cannot be used. */
   readInvite(text: string): string;
   /** Redeems the invite read last. */
@@ -38,10 +39,19 @@ export interface UiActions {
   ptt(down: boolean, at?: number): void;
   mute(on: boolean): void;
   forget(): Promise<void>;
+  /** "Use it here": the link taken from the tab that has it. */
+  takeBack(): void;
 }
 
 export interface UiElements {
   pair: HTMLElement;
+  /** The hosted page before it has a view to show: what it waits for, why, and the way out. */
+  reach?: HTMLElement;
+  reachText?: HTMLElement;
+  reachDetail?: HTMLElement;
+  reachForget?: HTMLButtonElement;
+  /** Takes the link here from the tab that has it. */
+  reachTake?: HTMLButtonElement;
   gate: HTMLElement;
   main: HTMLElement;
   view: HTMLElement;
@@ -96,6 +106,7 @@ export function elements(doc: Document): UiElements {
   const el = <T extends HTMLElement>(id: string): T => doc.getElementById(id) as T;
   return {
     pair: el("pair"),
+    ...(doc.getElementById("reach") ? { reach: el("reach"), reachText: el("reach-text"), reachDetail: el("reach-detail"), reachForget: el<HTMLButtonElement>("reach-forget"), reachTake: el<HTMLButtonElement>("reach-take") } : {}),
     gate: el("gate"),
     main: el("main"),
     view: el("view"),
@@ -143,6 +154,14 @@ const setText = (node: HTMLElement, text: string) => {
 
 export function render(ui: UiElements, chrome: Chrome, listening: boolean): void {
   setHidden(ui.pair, chrome.screen !== "pair");
+  if (ui.reach) setHidden(ui.reach, chrome.screen !== "reach");
+  if (chrome.reach && ui.reachText && ui.reachDetail) {
+    setText(ui.reachText, chrome.reach.text);
+    setText(ui.reachDetail, chrome.reach.detail ?? "");
+    setHidden(ui.reachDetail, chrome.reach.detail === undefined);
+    if (ui.reachTake) setHidden(ui.reachTake, chrome.reach.take !== true);
+    if (ui.reachForget) setHidden(ui.reachForget, chrome.reach.take === true);
+  }
   setHidden(ui.gate, chrome.screen !== "gate");
   setHidden(ui.main, chrome.screen !== "main");
   setText(ui.statusText, chrome.overlay ?? chrome.status);
@@ -170,6 +189,8 @@ export interface Wording {
   key?: boolean;
   /** A wide window on a computer: the bar is not drawn. */
   desk?: boolean;
+  /** The page at an address of its own: it signs in, and no code, key or invite is typed there. */
+  hosted?: boolean;
 }
 
 /** The page's own words and form for the device it is: what it is called, the key's form, and no bar in a wide window. */
@@ -179,6 +200,12 @@ export function dress(ui: UiElements, w: Wording): void {
   if (ui.pairTitle) setText(ui.pairTitle, `Pair this ${w.device}`);
   ui.pairName.setAttribute("aria-label", `What to call this ${w.device}`);
   setText(ui.forget, `Forget this ${w.device}`);
+  if (w.hosted) {
+    if (ui.pairTitle) setText(ui.pairTitle, "Cophyla");
+    if (ui.codeHint) setText(ui.codeHint, "Use the GitHub account Cophyla is signed in to on your computer.");
+    for (const part of [ui.pairForm, ui.pairName, ui.inviteOr, ui.inviteForm]) if (part) setHidden(part, true);
+    if (ui.pairSharedLine) setHidden(ui.pairSharedLine, false);
+  }
   if (w.key) {
     if (ui.keyForm) setHidden(ui.keyForm, false);
     if (ui.pairSharedLine) setHidden(ui.pairSharedLine, false);
@@ -265,7 +292,7 @@ export function bind(ui: UiElements, actions: UiActions): void {
     const button = ui.pairAccount!;
     button.disabled = true;
     void actions
-      .signIn()
+      .signIn(pairWith(ui))
       .catch((e: unknown) => {
         setText(ui.pairError, e instanceof Error ? e.message : String(e));
         setHidden(ui.pairError, false);
@@ -342,6 +369,9 @@ export function bind(ui: UiElements, actions: UiActions): void {
     actions.listen(ui.listen.getAttribute("aria-checked") !== "true");
     openMenu(ui, false);
   });
+
+  ui.reachForget?.addEventListener("click", () => void actions.forget());
+  ui.reachTake?.addEventListener("click", () => actions.takeBack());
 
   ui.forget.addEventListener("click", () => {
     openMenu(ui, false);

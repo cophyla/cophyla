@@ -10,7 +10,7 @@ import type { LinkState } from "@cophyla/viewhost";
 import { route } from "@cophyla/voicehost";
 import type { WakeMode } from "@cophyla/voicehost";
 
-export type Screen = "pair" | "gate" | "main";
+export type Screen = "pair" | "reach" | "gate" | "main";
 
 export interface ChromeInput {
   link: LinkState;
@@ -34,6 +34,12 @@ export interface ChromeInput {
   /** The button is held. */
   talking: boolean;
   muted: boolean;
+  /** The page was not served by the node, and waits: for the node to answer, then for its view. Absent once the view has shown. */
+  reach?: "node" | "view";
+  /** Why the node's view could not be shown, when it could not. */
+  reachError?: string;
+  /** Another of the browser's tabs has the link. */
+  aside?: boolean;
   /** A message to show over everything: a refusal the user must act on. */
   overlay?: string;
   /** Which way the link runs: on the LAN, through the server relay, or on a data channel. */
@@ -64,6 +70,8 @@ export interface Chrome {
   pttEnabled: boolean;
   muted: boolean;
   overlay?: string;
+  /** On the `reach` screen: what it waits for, or what is wrong, and the node's or the server's own words for that. */
+  reach?: { text: string; detail?: string; /** Another tab has the link, and it may be taken here. */ take?: true };
 }
 
 const VOICE_WORD: Record<VoiceState, string> = {
@@ -76,7 +84,7 @@ const VOICE_WORD: Record<VoiceState, string> = {
 
 export function deriveChrome(input: ChromeInput): Chrome {
   const connected = input.link === "connected";
-  const screen: Screen = !input.paired ? "pair" : !input.audioReady && !input.autoStart && !input.desk ? "gate" : "main";
+  const screen: Screen = !input.paired ? "pair" : input.reach || input.aside ? "reach" : !input.audioReady && !input.autoStart && !input.desk ? "gate" : "main";
   const dot = connected ? (input.voice ? (input.voice === "idle" ? "idle" : input.voice) : "idle") : "offline";
   const status = statusOf(input, connected);
   const live = connected && input.audioReady && input.watching !== true;
@@ -95,7 +103,16 @@ export function deriveChrome(input: ChromeInput): Chrome {
     muted: input.muted,
   };
   if (input.overlay !== undefined) chrome.overlay = input.overlay;
+  if (screen === "reach") chrome.reach = reachOf(input, connected);
   return chrome;
+}
+
+function reachOf(input: ChromeInput, connected: boolean): NonNullable<Chrome["reach"]> {
+  if (input.aside) return { text: "Cophyla is open in another tab of this browser.", take: true };
+  if (connected) return input.reachError ? { text: "Your computer answered, but its view could not be shown.", detail: input.reachError } : { text: "Loading…" };
+  // the first try says nothing is wrong until it has failed; a retry keeps saying what is
+  if (!input.error) return { text: "Connecting to your computer…" };
+  return { text: "Your computer is not answering. Check that it is on and that Cophyla is running there: this page keeps trying.", detail: input.error };
 }
 
 function pttLabelOf(input: ChromeInput, connected: boolean): string {

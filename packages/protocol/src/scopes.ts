@@ -1,7 +1,7 @@
 // Which scope each client request and notification needs. Zod-free on purpose: the daemon
 // checks requests against a client's scopes here, and the view host in the desktop app
 // narrows a view to its manifest's scopes with the same tables. `hello` needs none: it is
-// what establishes the scopes; `pair.claim` and `pair.account` come before `hello` and need
+// what establishes the scopes; `pair.claim`, `pair.account` and `pair.browser` come before `hello` and need
 // none either, and neither do `invite.redeem` and `browser.pair`; `relay.info` and the push registration are the
 // host's own, about the phone itself, answered by the pairing node, never a view's;
 // `voice.wakeword` and `voice.wake` are the phone host's own, so no view can move where its
@@ -65,11 +65,14 @@ export const requestScopes = {
   "voice.hush": "voice",
   "view.list": "views",
   "view.get": "views",
+  "view.files": "views",
+  "view.read": "views",
   "view.setDefault": "views",
   "view.stage": "views",
   "pair.start": "controllers",
   "pair.claim": null,
   "pair.account": null,
+  "pair.browser": null,
   "invite.redeem": null,
   "browser.invite": "controllers",
   "browser.pair": null,

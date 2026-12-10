@@ -34,9 +34,7 @@ import { inviteTransport, pairingTransport, relayTransport } from "./transport.t
 import { lanUrl, nativeTransport } from "./native/native-io.ts";
 import type { CophylaSocketPlugin } from "./native/native-io.ts";
 import { fileUrl, isAndroid } from "./native/platform.ts";
-import { openDirect } from "./direct.ts";
-import type { PeerLike } from "./direct.ts";
-import type { P2pTransport } from "./link-core.ts";
+import { browserPeer } from "./direct.ts";
 import { PipeBridge, planOpen, Streams } from "./native/stream.ts";
 import type { CophylaStreamPlugin } from "./native/stream.ts";
 import { Ports } from "./native/ports.ts";
@@ -59,11 +57,7 @@ let streams: Streams | undefined;
 /** A port's page on the screen; built with it. */
 let ports: Ports | undefined;
 
-/** The data channel, where the web view has WebRTC: opened over the link, keyed from the pairing secret. */
-const p2p: P2pTransport | undefined =
-  typeof RTCPeerConnection === "function"
-    ? { label: "direct", open: (sig, credential) => openDirect(sig, { credential, peer: (config) => new RTCPeerConnection(config as RTCConfiguration) as unknown as PeerLike }) }
-    : undefined;
+const p2p = browserPeer();
 
 /** The key of the node the pairing socket accepted, kept until the claim writes the credential. */
 let learnedSpki: string | undefined;

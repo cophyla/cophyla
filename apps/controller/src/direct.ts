@@ -10,6 +10,7 @@
 
 import { chunk, derive, ephemeral, pskFromHex, Reassembler } from "@cophyla/relay";
 import type { Ephemeral, Tunnel } from "@cophyla/relay";
+import type { P2pTransport } from "./link-core.ts";
 import type { Credential } from "./pairing.ts";
 import type { Duplex } from "./transport.ts";
 
@@ -101,6 +102,12 @@ const REAL_TIMERS: DirectTimers = {
   setTimeout: (handler, ms) => setTimeout(handler, ms),
   clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
+
+/** The data channel over the page's own WebRTC, where it has it: opened over the link, keyed from the pairing secret. */
+export function browserPeer(): P2pTransport | undefined {
+  if (typeof RTCPeerConnection !== "function") return undefined;
+  return { label: "direct", open: (sig, credential) => openDirect(sig, { credential, peer: (config) => new RTCPeerConnection(config as RTCConfiguration) as unknown as PeerLike }) };
+}
 
 /** X25519 where the web view has it, P-256 where it does not. */
 export async function preferredEphemeral(): Promise<Ephemeral> {

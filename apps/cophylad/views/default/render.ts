@@ -2525,7 +2525,7 @@ function createDevices(root: HTMLElement): void {
   browserButtons.append(addBrowser);
   browserTools.append(browserButtons, el("p", "devices-minter"), createBrowserInviteForm(), el("div", "invite-slot"), el("div", "invites-pending"));
   network.append(
-    sectionHead("On this network", "Cophyla in a browser on another computer: open this computer's address there and type a key made here. The phone app pairs here too."),
+    sectionHead("On this network", "Cophyla in a browser on another computer: open this computer's address there and type a key made here. The phone app pairs here too. From anywhere else, open app.getcophyla.com and sign in with the same GitHub account."),
     lan,
     el("div", "controllers browsers"),
     el("p", "devices-empty", "No browser on another computer is paired yet."),

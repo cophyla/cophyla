@@ -647,7 +647,10 @@ or `invite.redeem` (`relay.info` later, on the LAN): a token the server holds ha
 grant's key, which only the phone and this node share. A phone off the LAN then opens a tunnel through the server
 (`cloud/tunnels.ts` is this end of it) that `api` serves like a socket on the LAN listener,
 `hello` by the controller token, with `pair.claim`, `view.stage`, `remote.open` and
-`relay.info` refused on it; a native phone app stages views itself from `view.get`. The
+`relay.info` refused on it; a native phone app stages views itself from `view.get`. A phone
+that signed in with the account pairs through a tunnel of its own with `pair.account`, and a
+browser at app.getcophyla.com with `pair.browser`, whose grant ends; that page takes a view's
+files by their hash, with `view.files` and `view.read`. The
 server forwards records by peer and cannot open one. `controller.revoke` also revokes the
 relay token and the push device. A phone that registered a device (`push.register`) is sent
 an ask as a push when it has no connection here (`push/`), and the notification's buttons

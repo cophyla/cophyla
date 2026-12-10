@@ -87,8 +87,16 @@ const RELAY_INFO_ID = "p3";
 const PROMOTE_ID = "p4";
 /** The relay's close code for a token it no longer knows. */
 const RELAY_UNAUTHORIZED = 4401;
+/** Why the relay closes a connection when the same access opened another. */
+const RELAY_REPLACED = "replaced";
+/** The link's error while another of the browser's tabs has it. */
+export const OPEN_ELSEWHERE = "open in another tab";
+/** Said when the node, or the relay for it, no longer knows this browser. */
+export const ACCESS_ENDED = "This browser's access has ended: sign in again to carry on.";
+/** Said when the node is from before it let browsers in through the account. */
+export const NODE_TOO_OLD = "Cophyla on your computer is too old for this page: update it, then sign in again.";
 /** What only this module sends: the handshakes, the relay access, a data channel's signalling. */
-const OWN_METHODS = new Set(["hello", "pair.claim", "pair.account", "invite.redeem", "browser.pair", "relay.info", "client.away", "direct.info", "direct.offer", "direct.candidate"]);
+const OWN_METHODS = new Set(["hello", "pair.claim", "pair.account", "pair.browser", "invite.redeem", "browser.pair", "relay.info", "client.away", "direct.info", "direct.offer", "direct.candidate"]);
 
 /** Which way carried the link last, and on which of the phone's networks. */
 export interface PathMemory {
@@ -138,6 +146,10 @@ export interface LinkCoreOptions {
   lan: (credential: Credential | undefined) => Transport[];
   /** The relay transport for a credential's access; absent in a build that keeps the browser LAN-only. */
   relay?: (access: RelayAccess) => Transport;
+  /** There is no LAN to fall back on, so a relay that no longer knows the token means the access has ended: the hosted page. */
+  relayOnly?: boolean;
+  /** Which of a browser's tabs has the link, where several share one access (`web/seat.ts`): asked before each connection, let go with the access. */
+  seat?: { take(access: string, steal: boolean): Promise<boolean>; release(): void };
   /** The data channel; absent where the page has no WebRTC, or the build keeps to the relay. */
   p2p?: P2pTransport;
   /** Whether the link may move now: false while a stream shows or the button is held. */
@@ -173,6 +185,8 @@ interface Pairing {
   invite?: { grant: string; secret: string };
   /** `false`: a shared computer, said to the node with the code, the key or the invite. */
   keep?: boolean;
+  /** Through the account, as a browser (`pair.browser`) and not a phone. */
+  browser?: boolean;
   name: string;
   transport?: Transport;
   lans?: Transport[];
@@ -218,6 +232,12 @@ const codeOf = (e: unknown): string | undefined => {
   return typeof code === "string" ? code : undefined;
 };
 
+/** What the node said of the grant: when it ends, and whether it is a shared computer's. */
+function markEnd(credential: Credential, client: Controller): void {
+  if (client.expiresAt !== undefined) credential.expiresAt = client.expiresAt;
+  if (client.session) credential.session = true;
+}
+
 export class LinkCore implements TauriIo {
   private opts: LinkCoreOptions;
   private active?: Active;
@@ -233,6 +253,10 @@ export class LinkCore implements TauriIo {
   private loaded = false;
   /** The relay carries the next attempt: the LAN could not be reached. */
   private useRelay = false;
+  /** Another tab has the link: nothing connects until it is gone or the user takes the link here. */
+  private aside = false;
+  /** The user asked for the link here: the next attempt takes it from the tab that has it. */
+  private steal = false;
   /** The codecs this phone speaks, best first, said in every hello; the app sets them once it knows. */
   codecs: AudioCodec[] = ["pcm"];
   /**
@@ -371,7 +395,7 @@ export class LinkCore implements TauriIo {
 
   /** Opens a connection, unless one is open or being opened, or the page is hidden. */
   connect(): void {
-    if (this.suspended || this.active || this.opening) return;
+    if (this.suspended || this.active || this.opening || (this.aside && !this.pairing)) return;
     if (!this.cred && !this.pairing) {
       // Nothing to authenticate with and no code to spend: the page shows the pairing form.
       this.setState("unauthorized", { error: "not paired" });
@@ -412,6 +436,17 @@ export class LinkCore implements TauriIo {
         }
         return;
       }
+      if (this.opts.seat && this.cred) {
+        const steal = this.steal;
+        this.steal = false;
+        const mine = await this.opts.seat.take(this.cred.controller, steal);
+        if (this.suspended) return;
+        if (!mine) {
+          this.opening = false;
+          this.standAside();
+          return;
+        }
+      }
       const relay = this.relayTransport();
       const lans = this.useRelay && relay ? [] : this.opts.lan(this.cred);
       // on the network where the LAN did not carry it last, the relay opens beside the LAN at once
@@ -423,6 +458,16 @@ export class LinkCore implements TauriIo {
       } catch (e) {
         if (this.suspended) return;
         this.opening = false;
+        // the server no longer knows the token, or the node the grant: neither will on the next try
+        if (this.opts.relayOnly && codeOf(e) === "denied") {
+          this.ended();
+          return;
+        }
+        // two tabs opened at once, and the other was the later
+        if (this.opts.relayOnly && (e as { closed?: unknown } | null)?.closed === RELAY_REPLACED) {
+          this.standAside();
+          return;
+        }
         this.onClosed(1006, messageOf(e), undefined);
         return;
       }
@@ -449,7 +494,7 @@ export class LinkCore implements TauriIo {
       let relayStarted = false;
       let headStart: unknown;
       let lanError = "no way to reach the node";
-      let relayError: string | undefined;
+      let relayError: Error | undefined;
       const disarm = (): void => {
         if (headStart !== undefined) timers.clearTimeout(headStart);
         headStart = undefined;
@@ -467,7 +512,7 @@ export class LinkCore implements TauriIo {
         if (--running > 0 || settled) return;
         settled = true;
         disarm();
-        reject(new Error(relayError ?? lanError));
+        reject(relayError ?? new Error(lanError));
       };
       const startRelay = (): void => {
         if (!relay || relayStarted || settled || this.suspended) return;
@@ -476,7 +521,7 @@ export class LinkCore implements TauriIo {
         relay.open().then(
           (duplex) => opened(relay, duplex),
           (e: unknown) => {
-            relayError = messageOf(e);
+            relayError = e instanceof Error ? e : new Error(String(e));
             failed();
           },
         );
@@ -545,6 +590,7 @@ export class LinkCore implements TauriIo {
     if (p.invite) this.send({ jsonrpc: "2.0", id: CLAIM_ID, method: "invite.redeem", params: { grant: p.invite.grant, secret: p.invite.secret, name: p.name, ...keep } });
     else if (p.key !== undefined) this.send({ jsonrpc: "2.0", id: CLAIM_ID, method: "browser.pair", params: { key: p.key, name: p.name, ...keep } });
     else if (p.code !== undefined) this.send({ jsonrpc: "2.0", id: CLAIM_ID, method: "pair.claim", params: { code: p.code, name: p.name, ...keep } });
+    else if (p.browser) this.send({ jsonrpc: "2.0", id: CLAIM_ID, method: "pair.browser", params: { name: p.name, ...keep } });
     else this.send({ jsonrpc: "2.0", id: CLAIM_ID, method: "pair.account", params: { name: p.name } });
   }
 
@@ -635,12 +681,13 @@ export class LinkCore implements TauriIo {
     this.emit(EVENT_FRAME, text);
   }
 
-  private async onClaim(active: Active, frame: { result?: unknown; error?: { data?: { message?: string }; message?: string } }): Promise<void> {
+  private async onClaim(active: Active, frame: { result?: unknown; error?: { data?: { code?: string; message?: string }; message?: string } }): Promise<void> {
     const pairing = this.pairing;
     this.pairing = undefined;
     if (!pairing) return;
     if (frame.error || !frame.result) {
-      const message = frame.error?.data?.message ?? frame.error?.message ?? (pairing.invite ? "that invite is not open" : pairing.key !== undefined ? "that key is not open" : "that code is not open");
+      const old = pairing.browser === true && frame.error?.data?.code === "unsupported";
+      const message = old ? NODE_TOO_OLD : frame.error?.data?.message ?? frame.error?.message ?? (pairing.invite ? "that invite is not open" : pairing.key !== undefined ? "that key is not open" : "that code is not open");
       pairing.reject(new Error(message));
       this.setState("unauthorized", { error: message });
       active.duplex.close();
@@ -652,6 +699,7 @@ export class LinkCore implements TauriIo {
       // credential names the LAN listener the node reported, and the link comes back through the relay with the token.
       const credential: Credential = { ...(result.lan ? (this.opts.credentialForLan?.(result.lan) ?? {}) : {}), token: result.token, controller: result.client.id, name: pairing.name };
       if (result.relay) credential.relay = result.relay;
+      markEnd(credential, result.client);
       await this.saveCredential(credential);
       pairing.resolve(result.client);
       if (this.active === active) {
@@ -667,9 +715,7 @@ export class LinkCore implements TauriIo {
     const extra = pairing.credentialFor?.(active.transport) ?? this.opts.credentialFor?.(active.transport) ?? { lan: [active.transport.label] };
     const credential: Credential = { ...extra, token: result.token, controller: result.client.id, name: pairing.name };
     if (result.relay) credential.relay = result.relay;
-    // what the node said of the grant: when it ends, and whether it is a shared computer's
-    if (result.client.expiresAt !== undefined) credential.expiresAt = result.client.expiresAt;
-    if (result.client.session) credential.session = true;
+    markEnd(credential, result.client);
     await this.saveCredential(credential);
     pairing.resolve(result.client);
     // Paired: the same connection carries the hello.
@@ -775,6 +821,15 @@ export class LinkCore implements TauriIo {
     // A refusal is not retried on a loop: the page has something to say to the user.
     if (this.state.state === "unauthorized") return;
     // The relay no longer knows the token (revoked, or a fresh grant replaced it): the LAN, and `relay.info` there.
+    if (this.opts.relayOnly && active?.transport.kind === "relay" && code === RELAY_UNAUTHORIZED) {
+      this.ended();
+      return;
+    }
+    // The same access connected elsewhere: coming back would throw that one off, and it would do the same.
+    if (this.opts.relayOnly && active?.transport.kind === "relay" && reason === RELAY_REPLACED) {
+      this.standAside();
+      return;
+    }
     if (active?.transport.kind === "relay" && code === RELAY_UNAUTHORIZED && this.cred?.relay) {
       const { relay: _gone, ...rest } = this.cred;
       void this.saveCredential(rest);
@@ -785,6 +840,49 @@ export class LinkCore implements TauriIo {
     this.setState("disconnected", { error: reason || `closed ${code}` });
     if (!this.cred) return;
     this.schedule();
+  }
+
+  /** Another tab has the link: this one's closes, and nothing opens it again unasked. What the view shows stays, out of sight. */
+  standAside(): void {
+    this.aside = true;
+    this.letGo("another tab has the link");
+    this.setState("disconnected", { error: OPEN_ELSEWHERE });
+  }
+
+  /** The link is this tab's again: the one that had it is gone, or with `steal` the user wants it here. */
+  takeBack(steal = false): void {
+    if (!this.aside) return;
+    this.aside = false;
+    this.steal = steal;
+    this.attempt = 0;
+    this.connect();
+  }
+
+  /** Closes whatever carries the link, with nothing to reconnect it. */
+  private letGo(why: string): void {
+    this.endAway();
+    const active = this.active;
+    this.active = undefined;
+    if (active) {
+      this.moved();
+      this.failCore(active, why);
+      active.duplex.onclose = null;
+      active.duplex.close(1000, why);
+    }
+    if (this.timer !== undefined) this.timers().clearTimeout(this.timer);
+    this.timer = undefined;
+    this.disarmLanRetry();
+    this.disarmUpgrade();
+    this.upgrade.seq++;
+  }
+
+  /** The access is over, and there is no other way to the node: the credential goes, and the page asks for a sign-in. */
+  private ended(): void {
+    this.letGo("the access ended");
+    this.opts.seat?.release();
+    this.client = undefined;
+    void this.saveCredential(undefined);
+    this.setState("unauthorized", { error: ACCESS_ENDED });
   }
 
   private schedule(): void {
@@ -907,8 +1005,10 @@ export class LinkCore implements TauriIo {
     let duplex: Duplex;
     try {
       duplex = await relay.open();
-    } catch {
-      // the channel's own close brings the reconnect
+    } catch (e) {
+      // A node that ended this access closed the channel without a word that reaches here, and the
+      // relay says it now; anything else, the channel's own close brings the reconnect.
+      if (this.opts.relayOnly && codeOf(e) === "denied" && this.active === active) this.ended();
       return;
     }
     if (this.active === active) {
@@ -1161,9 +1261,10 @@ export class LinkCore implements TauriIo {
 
   /**
    * Pairs through the account: `transport` is the pairing tunnel the sign-in's grant opens
-   * (`pairingTransport`); `pair.account` on it, then the relay with the new token.
+   * (`pairingTransport`); `pair.account` on it, or a browser's `pair.browser`, then the relay
+   * with the new token. `keep: false` on a shared computer.
    */
-  pairAccount(name: string, transport: Transport): Promise<Controller> {
+  pairAccount(name: string, transport: Transport, as: { browser?: boolean; keep?: boolean } = {}): Promise<Controller> {
     return new Promise<Controller>((resolve, reject) => {
       if (this.active && this.helloDone) {
         reject(new Error("already paired"));
@@ -1180,7 +1281,7 @@ export class LinkCore implements TauriIo {
         stale.duplex.onclose = null;
         stale.duplex.close(1000, "pairing through the account");
       }
-      this.pairing = { name, transport, resolve, reject };
+      this.pairing = { name, transport, resolve, reject, ...(as.browser ? { browser: true } : {}), ...(as.keep === false ? { keep: false } : {}) };
       this.suspended = false;
       this.connect();
     });
@@ -1221,6 +1322,8 @@ export class LinkCore implements TauriIo {
   /** Drops the credential and the connection: the phone is not paired any more. */
   forget(): void {
     this.endAway();
+    this.aside = false;
+    this.opts.seat?.release();
     this.client = undefined;
     void this.saveCredential(undefined);
     this.useRelay = false;

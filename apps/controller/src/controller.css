@@ -45,6 +45,7 @@ body {
 }
 
 #pair,
+#reach,
 #gate {
   display: flex;
   flex-direction: column;
@@ -467,6 +468,7 @@ button.icon svg.dots {
  * desktop's page lies over the view where the view places it.
  */
 html[data-form="desk"] #pair,
+html[data-form="desk"] #reach,
 html[data-form="desk"] #gate {
   width: min(440px, 100%);
   margin: 0 auto;

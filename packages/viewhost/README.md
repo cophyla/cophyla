@@ -34,8 +34,10 @@ that path, so the only thing that can say them is the page's own code.
 **Staging.** `ViewHost` is given a `stage(manifest)` that returns the base URL its frame
 loads from. The shell writes the files and serves them from its `view` custom protocol; the
 controller calls `view.stage` and the node serves them under a ticket with the same
-content-security policy. Everything between — the opaque origin, the `postMessage` line, the
-scope check — is the same code in both. Staging also says where the host serves the document
+content-security policy. The hosted page, which has nowhere to serve them from, returns a `page`
+too: what the frame loads is then a page of the host's own, whose messages go to `page.message`,
+and the view is readied when that says its document has loaded. Everything between — the opaque origin, the `postMessage` line, the
+scope check — is the same code in all of them. Staging also says where the host serves the document
 frame (`docFrame`: the shell's `doc` scheme, the node's `/doc/frame.html`, the phone's copy
 beside the staged view), which the bridge hands the view in `host.ready`.
 

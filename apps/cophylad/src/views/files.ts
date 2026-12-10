@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative } from "node:path";
-import type { ViewFile } from "@cophyla/protocol";
+import type { ViewFile, ViewFileRef } from "@cophyla/protocol";
 
 export const MIME: Record<string, string> = {
   ".ts": "text/javascript",
@@ -147,6 +147,18 @@ export function toViewFile(path: string, bytes: Buffer, transpile: Transpile): V
   const source = bytes.toString("utf8");
   const ext = extname(path).toLowerCase();
   return { path, mime, text: ext === ".ts" ? transpile(source, path) : ext === ".css" ? minifyCss(source) : source };
+}
+
+/** One file's bytes as they are served: what `toViewFile` carries, whichever way it carries it. */
+export function servedBytes(path: string, bytes: Buffer, transpile: Transpile): Buffer {
+  const { text } = toViewFile(path, bytes, transpile);
+  return text === undefined ? bytes : Buffer.from(text, "utf8");
+}
+
+/** One file by the hash of what is served. */
+export function toViewFileRef(path: string, bytes: Buffer, transpile: Transpile): ViewFileRef {
+  const served = servedBytes(path, bytes, transpile);
+  return { path, mime: mimeOf(path), sha256: createHash("sha256").update(served).digest("hex"), bytes: served.length };
 }
 
 /**

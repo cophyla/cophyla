@@ -29,7 +29,7 @@
 // it (a code is the LAN's), and `view.stage` and `remote.open` answer `unsupported` there,
 // since a phone on another network cannot fetch this node's URLs. Since 12.1 a tunnel may
 // also be a pairing one — a phone that signed in with the account and has no token yet —
-// and that socket answers `pair.account` and nothing else, not even `hello`. Since grants a
+// and that socket answers `pair.account` (a browser's `pair.browser`) and nothing else, not even `hello`. Since grants a
 // phone may also come with an invite: `invite.redeem` before `hello` on the LAN listener, or
 // on a tunnel of the invite's own throwaway peer, which answers that and nothing else. And a
 // browser on another computer with a key someone typed: `browser.pair` before `hello`, on the
@@ -236,8 +236,8 @@ export interface ApiDeps {
   streamPort?: () => number | undefined;
   /** The relay access a freshly paired phone gets with its token, when the cloud can mint it now; nothing otherwise. */
   relayAccess?: (controller: string, name: string) => Promise<RelayAccess | undefined>;
-  /** A phone that signed in with the account, on its pairing tunnel: the controller, its token, its relay access and the LAN listener's pin. */
-  accountPairing?: (name: string, login: string) => Promise<AccountPaired>;
+  /** A phone, or with `how.browser` a browser, that signed in with the account, on its pairing tunnel: the controller, its token, its relay access and, for a phone, the LAN listener's pin. */
+  accountPairing?: (name: string, login: string, how: RedeemHow) => Promise<AccountPaired>;
   /** A controller whose pairing answer found the tunnel gone: the phone never got its token, so the row and its relay access go. */
   abandonPairing?: (controller: string) => void;
   /** A browser's key redeemed, the way an invite is; only a listener that has this answers `browser.pair`. */
@@ -252,7 +252,11 @@ export interface ApiDeps {
   serving?: () => boolean;
 }
 
-/** What `pair.account` answers. */
+/** The two requests a pairing tunnel answers: a phone's, and a browser's. */
+type AccountPairing = "pair.account" | "pair.browser";
+const isAccountPairing = (method: string): method is AccountPairing => method === "pair.account" || method === "pair.browser";
+
+/** What `pair.account` answers, and `pair.browser` with no `lan`. */
 export interface AccountPaired {
   token: string;
   client: Controller;
@@ -611,11 +615,11 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
     }
   };
 
-  /** A phone that signed in with the account, on its pairing tunnel: a controller of its own, before `hello`. */
-  const handleAccountPairing = async (ws: Conn, req: RpcRequest) => {
+  /** A phone (`pair.account`) or a browser (`pair.browser`) that signed in with the account, on its pairing tunnel: a controller of its own, before `hello`. */
+  const handleAccountPairing = async (ws: Conn, req: RpcRequest, action: AccountPairing) => {
     const pairing = ws.data.pairing;
     if (!pairing) {
-      send(ws, failure(req.id, protocolError("unsupported", "pair.account is answered on a pairing tunnel only")));
+      send(ws, failure(req.id, protocolError("unsupported", `${action} is answered on a pairing tunnel only`)));
       return;
     }
     if (!deps.accountPairing) {
@@ -626,19 +630,21 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
       send(ws, failure(req.id, protocolError("conflict", "already paired on this tunnel")));
       return;
     }
-    const parsed = clientRequests["pair.account"].params.safeParse(req.params ?? {});
+    const parsed = clientRequests[action].params.safeParse(req.params ?? {});
     if (!parsed.success) {
-      send(ws, failure(req.id, protocolError("invalid", "bad pair.account params", parsed.error.issues)));
+      send(ws, failure(req.id, protocolError("invalid", `bad ${action} params`, parsed.error.issues)));
       return;
     }
     const name = parsed.data.name;
+    const keep = "keep" in parsed.data ? parsed.data.keep : undefined;
+    const as: RedeemHow = action === "pair.browser" ? { browser: true, ...(keep === false ? { session: true } : {}) } : {};
     const principal = { kind: "user", client: ws.data.provisional } as const;
     try {
       let paired: AccountPaired | undefined;
       const client = await deps.gate.run(
-        { principal, action: "pair.account", args: { name, account: pairing.login }, sessionKey: ws.data.provisional },
+        { principal, action, args: { name, account: pairing.login, ...(keep !== undefined ? { keep } : {}) }, sessionKey: ws.data.provisional },
         async () => {
-          paired = await deps.accountPairing!(name, pairing.login);
+          paired = await deps.accountPairing!(name, pairing.login, as);
           return paired.client;
         },
       );
@@ -650,7 +656,7 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
         return;
       }
       send(ws, success(req.id, { ...paired!, client }));
-      log.info("controller paired through the account", { controller: client.id, name: client.name, account: pairing.login, lan: paired!.lan !== undefined });
+      log.info("controller paired through the account", { controller: client.id, name: client.name, account: pairing.login, lan: paired!.lan !== undefined, ...as });
     } catch (e) {
       send(ws, failure(req.id, e instanceof RpcError ? e.error : protocolError("unavailable", "the pairing failed")));
       log.warn("pairing through the account failed", { account: pairing.login, error: e instanceof Error ? e.message : String(e) });
@@ -1076,7 +1082,7 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
     }
     const msg = parsed.data;
     if ("method" in msg && "id" in msg) {
-      if (msg.method === "hello" || msg.method === "pair.claim" || msg.method === "pair.account" || msg.method === "invite.redeem" || msg.method === "browser.pair") {
+      if (msg.method === "hello" || msg.method === "pair.claim" || isAccountPairing(msg.method) || msg.method === "invite.redeem" || msg.method === "browser.pair") {
         port.send(JSON.stringify(failure(msg.id, protocolError("conflict", `already said hello`))));
         return;
       }
@@ -1332,8 +1338,8 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
     // A pairing tunnel: the one request it exists for, and nothing else.
     if (ws.data.pairing) {
       if ("method" in msg && "id" in msg) {
-        if (msg.method === "pair.account") void handleAccountPairing(ws, msg);
-        else send(ws, failure(msg.id, protocolError("unsupported", `a pairing tunnel answers pair.account alone, not ${msg.method}`)));
+        if (isAccountPairing(msg.method)) void handleAccountPairing(ws, msg, msg.method);
+        else send(ws, failure(msg.id, protocolError("unsupported", `a pairing tunnel answers pair.account and pair.browser alone, not ${msg.method}`)));
       }
       return;
     }
@@ -1342,8 +1348,8 @@ export function startApi(deps: ApiDeps, opts: ListenerOptions = {}): ApiServer {
         void handleClaim(ws, msg);
         return;
       }
-      if (msg.method === "pair.account") {
-        void handleAccountPairing(ws, msg);
+      if (isAccountPairing(msg.method)) {
+        void handleAccountPairing(ws, msg, msg.method);
         return;
       }
       if (msg.method === "invite.redeem") {

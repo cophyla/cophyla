@@ -4,6 +4,8 @@
 // consistency.
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -185,6 +187,30 @@ describe("views: the module over a fake builtin directory", () => {
     expect(html.mime).toBe("text/html");
     expect(html.text).toContain("<!doctype html>");
     expect(content.files.some((f) => f.path === "view.json")).toBe(false);
+  });
+
+  test("files names each file by the hash of what get serves, and read answers those bytes gzipped", () => {
+    const got = views.get("fake");
+    const listed = views.files("fake");
+    expect(listed.version).toBe(got.version);
+    expect(listed.files.map((f) => [f.path, f.mime])).toEqual(got.files.map((f) => [f.path, f.mime]));
+    const read = views.read("fake", listed.version, listed.files.map((f) => f.path));
+    for (const [i, f] of got.files.entries()) {
+      const bytes = f.text !== undefined ? Buffer.from(f.text, "utf8") : Buffer.from(f.base64!, "base64");
+      const ref = listed.files[i]!;
+      expect(ref).toMatchObject({ bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
+      expect(gunzipSync(Buffer.from(read.files[i]!.gzip, "base64")).equals(bytes)).toBe(true);
+    }
+    // a path named twice is answered once
+    expect(views.read("fake", listed.version, ["index.html", "index.html"]).files).toHaveLength(1);
+  });
+
+  test("read refuses a version that has passed, and a path the view does not have, the manifest's included", () => {
+    const { version } = views.files("fake");
+    expect(() => views.read("fake", "0000000000000000", ["index.html"])).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: "conflict" }) }));
+    for (const path of ["none.ts", "view.json", "../fake/index.html"]) {
+      expect(() => views.read("fake", version, [path])).toThrow(expect.objectContaining({ error: expect.objectContaining({ code: "not_found" }) }));
+    }
   });
 
   test("the version is stable across calls and changes with one byte", () => {

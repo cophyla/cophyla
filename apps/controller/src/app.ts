@@ -11,8 +11,10 @@
 // turned off in its menu), and the speaker; its own bar, with the talk button; and views,
 // staged by the platform — the node serves them under a ticket to the browser, the native app
 // writes them to its own storage.
-// `boot(platform)` is what the two entries call: `main.ts` for the browser the node serves,
-// `native.ts` for the Capacitor app.
+// `boot(platform)` is what the three entries call: `main.ts` for the browser the node serves,
+// `native.ts` for the Capacitor app, `web.ts` for the page at an address of its own. That last
+// one (`hosted`) pairs by signing in and nothing else, and until it has reached the node and
+// shown its view it says what it is waiting for, since the node did not serve it.
 //
 // In a browser the page also pairs with a key someone typed (`browser.pair`), may say it is a
 // shared computer (the credential then lives in the page's memory alone, and the page says so
@@ -31,7 +33,7 @@ import { VoiceHost } from "@cophyla/voicehost";
 import type { Audio, FileCache } from "@cophyla/voicehost";
 import { deriveChrome } from "./chrome.ts";
 import type { ChromeInput } from "./chrome.ts";
-import { LinkCore } from "./link-core.ts";
+import { ACCESS_ENDED, LinkCore, OPEN_ELSEWHERE } from "./link-core.ts";
 import type { InviteWays, LinkCoreOptions } from "./link-core.ts";
 import { parseCode, parseInviteLink, readAskPopups, readListen, SESSION_MARK, writeAskPopups, writeListen } from "./pairing.ts";
 import type { NodeAddress } from "./pairing.ts";
@@ -59,6 +61,10 @@ export interface AppPlatform {
   desk?: boolean;
   /** What the page calls the device it runs on; a phone when not said. */
   device?: "phone" | "browser";
+  /** The page is served from an address of its own and not by the node: it signs in, and may be open with no node to be reached. */
+  hosted?: boolean;
+  /** The platform shows no other machine's desktop or pages: where one opens instead, in words for the user. */
+  elsewhere?: string;
   /** The pairing form takes a browser's key: the page is served by the node the key opens. */
   keyPairing?: boolean;
   /** A key the page was opened with, in its link's fragment. */
@@ -81,8 +87,8 @@ export interface AppPlatform {
   askAddress?: boolean;
   /** Called once the link is built: the native app wires push and deep links here. */
   ready?: (app: App) => void;
-  /** The native app's sign-in with the account: opens the server's page in the browser; the grant comes back as a deep link. */
-  signIn?: () => Promise<void>;
+  /** The sign-in with the account: the native app opens the server's page in the browser, and the grant comes back as a deep link; the hosted page goes there itself, and comes back with it. */
+  signIn?: (how: PairWith) => Promise<void>;
   /** The ways to the node an invite names, as this platform opens them; absent where an invite cannot be used. */
   inviteWays?: (invite: InviteBody) => InviteWays;
   /** A code the app was opened with. */
@@ -97,6 +103,10 @@ export interface AppPlatform {
 
 /** How long the app waits for its audio to start on its own before asking for the Start tap. */
 export const AUTO_START_MS = 4000;
+/** How long the hosted page waits before it asks again for a view that could not be shown. */
+export const VIEW_RETRY_MS = 5000;
+/** How long Forget waits for the node to say it heard, before the device forgets on its own side. */
+export const FORGET_WAIT_MS = 2000;
 
 export interface App {
   conn: Connection;
@@ -112,7 +122,7 @@ export interface App {
   /** A remote desktop covers the app, or no longer does: the microphone and the wake word stand down meanwhile, and the speaker is quiet. */
   watching(on: boolean): void;
   /** The sign-in came back with its grant: pairs over the tunnel it opens, and says how it went on the pairing screen. */
-  pairThroughAccount(transport: Transport): Promise<void>;
+  pairThroughAccount(transport: Transport, as?: { browser?: boolean; shared?: boolean }): Promise<void>;
   /** A word on the pairing screen: what the sign-in is doing, or why it stopped. */
   pairNote(text: string, error?: boolean): void;
   /** An invite the app was opened with: the pairing screen names its node and asks to join. */
@@ -126,14 +136,14 @@ export interface App {
 export function boot(platform: AppPlatform, doc: Document = document): App {
   const ui = elements(doc);
   const desk = platform.desk === true;
-  dress(ui, { device: platform.device ?? "phone", ...(platform.keyPairing ? { key: true } : {}), ...(desk ? { desk: true } : {}) });
+  dress(ui, { device: platform.device ?? "phone", ...(platform.keyPairing ? { key: true } : {}), ...(desk ? { desk: true } : {}), ...(platform.hosted ? { hosted: true } : {}) });
   ui.pairName.placeholder = platform.name;
   if (platform.codeFromLaunch) ui.pairCode.value = platform.codeFromLaunch;
   if (platform.keyFromLaunch && ui.pairKey) ui.pairKey.value = formatKey(platform.keyFromLaunch);
   if (platform.askAddress && ui.pairAddress) ui.pairAddress.hidden = false;
   if (platform.signIn && ui.pairAccount) {
     ui.pairAccount.hidden = false;
-    if (ui.pairOr) ui.pairOr.hidden = false;
+    if (ui.pairOr && !platform.hosted) ui.pairOr.hidden = false;
   }
 
   const io = new LinkCore({ ...platform.link, name: platform.name });
@@ -159,6 +169,7 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     muted: false,
     ...(platform.autoStart ? { autoStart: true } : {}),
     ...(desk ? { desk: true } : {}),
+    ...(platform.hosted ? { reach: "node" as const } : {}),
   };
 
   // The microphone, the wake word and the speaker: what the phone says in its hello follows
@@ -201,7 +212,11 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
   /** Drops the credential here and on the node: the device is not paired any more. */
   const forget = async (): Promise<void> => {
     const credential = io.credential;
-    if (credential && conn.connected) await conn.request("controller.revoke", { id: credential.controller }).catch(() => {});
+    if (credential && conn.connected) {
+      // the node closes this connection as it ends the access, and on a data channel its answer may never come
+      const told = conn.request("controller.revoke", { id: credential.controller }).catch(() => {});
+      await Promise.race([told, new Promise((r) => setTimeout(r, FORGET_WAIT_MS))]);
+    }
     io.forget();
     held = false;
     platform.marks?.removeItem(SESSION_MARK);
@@ -209,6 +224,8 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     paint();
   };
 
+  /** How the hosted page reaches the node now: there is no bar in a wide window to say it. */
+  const wayWords = (): string => (io.via === "p2p" ? `your computer ${io.snapshot.path === "turn" ? "through a TURN server" : "directly"}` : io.via === "relay" ? "your computer through the relay" : "your computer");
   // The page as the paired device it is, for the settings: a browser's alone.
   const deviceWatchers = new Set<() => void>();
   /** Agents' questions shown as the system's notifications here; turned off on the device's page. */
@@ -220,7 +237,7 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
             const c = io.credential;
             // a shared computer keeps nothing, an app of its own least of all
             const installable = platform.install?.available === true && !c?.session;
-            return { name: c?.name ?? platform.name, address: platform.address ?? "", connected: conn.connected, ...(c?.expiresAt !== undefined ? { expiresAt: c.expiresAt } : {}), ...(c?.session ? { session: true } : {}), ...(installable ? { installable: true } : {}), askPopups };
+            return { name: c?.name ?? platform.name, address: platform.hosted ? wayWords() : (platform.address ?? ""), ...(platform.hosted ? { signedIn: true } : {}), connected: conn.connected, ...(c?.expiresAt !== undefined ? { expiresAt: c.expiresAt } : {}), ...(c?.session ? { session: true } : {}), ...(installable ? { installable: true } : {}), askPopups };
           },
           subscribe: (changed) => {
             deviceWatchers.add(changed);
@@ -253,6 +270,7 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     // The view's talk button and its Escape are the voice's here: captured from the press, answered as the node answers.
     ptt: (params) => voice.viewPtt(params),
     ...(media ? { media: true } : {}),
+    ...(platform.elsewhere !== undefined ? { elsewhere: platform.elsewhere } : {}),
     ...(platform.openLink ? { openLink: platform.openLink } : {}),
     ...(device ? { device } : {}),
     ...(desk
@@ -260,7 +278,7 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
           // No bar: the view draws the talk button, and a stream goes beside it, under the page's own layers.
           talk: true,
           desk: true,
-          embed: true,
+          ...(frames ? { embed: true } : {}),
           ...(deskVoice ? { voice: deskVoice } : {}),
           onOverlay: (open: boolean) => frames?.overlay(open),
           onUnmount: () => frames?.unmounted(),
@@ -384,12 +402,14 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     if (snapshot.error !== undefined) state.error = snapshot.error;
     else delete state.error;
     state.paired = io.credential !== undefined;
+    if (snapshot.state === "disconnected" && snapshot.error === OPEN_ELSEWHERE) state.aside = true;
+    else if (snapshot.state !== "connecting") delete state.aside;
     if (io.credential?.session) held = true;
     else if (held) {
       // the node no longer knows the session: it was restarted, the time ran out, or the tab was away too long
       held = false;
       platform.marks?.removeItem(SESSION_MARK);
-      if (snapshot.state === "unauthorized") pairNote("This shared computer's access has ended: the node was restarted, or its time ran out. Pair it again to carry on.");
+      if (snapshot.state === "unauthorized") pairNote(`This shared computer's access has ended: the node was restarted, or its time ran out. ${platform.hosted ? "Sign in" : "Pair it"} again to carry on.`);
     }
     if (snapshot.state === "disconnected" || snapshot.state === "unauthorized") frames?.linkLost();
     for (const changed of [...deviceWatchers]) changed();
@@ -409,17 +429,38 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     linkUp = snapshot.state === "connected";
     // Down, the conversation is gone; up, it is a new one: the phone's word starts over with it.
     voice.linkChanged(snapshot.state === "connected");
+    if (platform.hosted && snapshot.state === "unauthorized" && snapshot.error === ACCESS_ENDED) pairNote(ACCESS_ENDED);
     paint();
     if (snapshot.state === "connected" && !loaded) {
-      loaded = true;
-      viewhost.load().catch((e: unknown) => {
-        loaded = false;
-        console.warn("view", e);
-      });
+      loadView();
       return;
     }
     viewhost.handleState(snapshot);
   });
+
+  /** The first view, once the node answers. Where the node did not serve this page there is nothing else to show, so one that failed is tried again while the link is up. */
+  function loadView(): void {
+    loaded = true;
+    if (state.reach) state.reach = "view";
+    paint();
+    viewhost.load().then(
+      () => {
+        delete state.reach;
+        delete state.reachError;
+        paint();
+      },
+      (e: unknown) => {
+        loaded = false;
+        console.warn("view", e);
+        if (!state.reach) return;
+        state.reachError = e instanceof Error ? e.message : String(e);
+        paint();
+        setTimeout(() => {
+          if (!loaded && conn.connected) loadView();
+        }, VIEW_RETRY_MS);
+      },
+    );
+  }
 
   // --- what the user does -----------------------------------------------------------------------
 
@@ -432,17 +473,14 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     }
   };
 
-  const pairThroughAccount = async (transport: Transport): Promise<void> => {
-    // A second grant, from Sign in tapped twice: the first one already paired this phone.
+  const pairThroughAccount = async (transport: Transport, as: { browser?: boolean; shared?: boolean } = {}): Promise<void> => {
+    // A second grant, from Sign in tapped twice: the first one already paired this device.
     if (io.credential) return;
     const name = ui.pairName.value.trim() || ui.pairName.placeholder;
-    pairNote("Signed in: pairing this phone through your account…");
+    pairNote(as.browser ? "Signed in: reaching your computer…" : "Signed in: pairing this phone through your account…");
     try {
-      await io.pairAccount(name, transport);
-      pairNote("");
-      state.paired = true;
-      paint();
-      autoStart();
+      await io.pairAccount(name, transport, { ...(as.browser ? { browser: true } : {}), ...(as.shared ? { keep: false } : {}) });
+      paired();
     } catch (e) {
       pairNote(e instanceof Error ? e.message : String(e), true);
     }
@@ -493,10 +531,10 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     cancelInvite: () => {
       invite = undefined;
     },
-    signIn: async () => {
+    signIn: async (how) => {
       if (!platform.signIn) throw new Error("this app cannot sign in");
-      await platform.signIn();
-      pairNote("Finish signing in with GitHub in the browser; the app pairs as soon as it is back.");
+      await platform.signIn(how);
+      pairNote(platform.hosted ? "Going to GitHub…" : "Finish signing in with GitHub in the browser; the app pairs as soon as it is back.");
     },
     pair: async (code, how, address) => {
       const digits = parseCode(code);
@@ -523,6 +561,7 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
     ptt: (down, at) => voice.ptt(down, { dictate: true, ...(at !== undefined ? { at } : {}) }),
     mute: (on) => voice.mute(on),
     forget,
+    takeBack: () => io.takeBack(true),
   });
 
   const app: App = {
@@ -562,7 +601,7 @@ export function boot(platform: AppPlatform, doc: Document = document): App {
       // a shared computer's tab that was reloaded: its credential went with the page, as it should
       if (!state.paired && platform.marks?.getItem(SESSION_MARK)) {
         platform.marks.removeItem(SESSION_MARK);
-        pairNote("This tab was paired as a shared computer, and that ended when the page was reloaded. Pair it again to carry on.");
+        pairNote(platform.hosted ? "This tab was signed in as a shared computer, and that ended when the page was reloaded. Sign in again to carry on." : "This tab was paired as a shared computer, and that ended when the page was reloaded. Pair it again to carry on.");
       }
       paint();
       platform.ready?.(app);

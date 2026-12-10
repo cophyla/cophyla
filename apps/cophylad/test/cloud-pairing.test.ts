@@ -12,6 +12,7 @@ import type { Controller, PairedLan, RelayAccess } from "@cophyla/protocol";
 import { pairingPsk, PeerSession, pskFromHex } from "@cophyla/relay";
 import type { PeerSessionOptions } from "@cophyla/relay";
 import { paths } from "../src/config/load.ts";
+import { BROWSER_GRANT_MS, SESSION_GRANT_MAX_MS } from "../src/grants/store.ts";
 import { spkiHash } from "../src/api/tls.ts";
 import type { Daemon } from "../src/daemon.ts";
 import { FakeServer } from "./fakes/server.ts";
@@ -157,6 +158,54 @@ describe("pairing through the account", () => {
     // revoked like any phone: the grant goes with it
     await s.ui.request("controller.revoke", { id: paired.client.id });
     await waitFor(() => fake.relayTokens.get(paired.client.id)?.revoked === true);
+  });
+
+  test("pair.browser on the same tunnel: a browser's grant, which ends in thirty days on the node and on the relay, with no LAN pin", async () => {
+    const s = await start();
+    const pairing = await TunnelClient.pairing(s.fake, s.fake.pairGrant({ login: "octocat" }));
+    await pairing.connect();
+    const before = Date.now();
+    const paired = (await pairing.call("pair.browser", { name: "Chrome on Windows" })).result as Paired;
+    expect(paired.client).toMatchObject({ name: "Chrome on Windows", relay: true, account: "octocat", form: "browser" });
+    expect(paired.client.session).toBeUndefined();
+    expect(paired.client.expiresAt!).toBeGreaterThanOrEqual(before + BROWSER_GRANT_MS);
+    expect(paired.client.expiresAt!).toBeLessThanOrEqual(Date.now() + BROWSER_GRANT_MS);
+    expect(paired.lan).toBeUndefined();
+    expect(s.fake.relayTokens.get(paired.client.id)?.expiresAt).toBe(paired.client.expiresAt!);
+    // one pairing to a tunnel, whichever it was
+    expect((await pairing.call("pair.account", { name: "x" })).error?.data?.code).toBe("conflict");
+    expect(s.d.store.audit.list({ limit: 50 }).find((e) => e.action === "pair.browser")).toMatchObject({ outcome: "ok", args: { name: "Chrome on Windows", account: "octocat" } });
+    pairing.session.close();
+    const browser = TunnelClient.paired(paired.relay);
+    await browser.connect();
+    expect((await browser.call("hello", { token: paired.token, kind: "controller", audio: { in: true, out: true } })).result).toMatchObject({ client: { controller: paired.client.id, via: "relay" } });
+    // the view, as the hosted page takes it
+    const listed = (await browser.call("view.files", { id: "default" })).result as { version: string; files: { path: string }[] };
+    expect(listed.files.map((f) => f.path)).toContain("index.html");
+    expect((await browser.call("view.read", { id: "default", version: listed.version, paths: ["index.html"] })).result).toMatchObject({ files: [{ path: "index.html" }] });
+  });
+
+  test("pair.browser on a shared computer: the grant is held in memory alone and ends within half a day", async () => {
+    const s = await start();
+    const pairing = await TunnelClient.pairing(s.fake, s.fake.pairGrant());
+    await pairing.connect();
+    const paired = (await pairing.call("pair.browser", { name: "Library computer", keep: false })).result as Paired;
+    expect(paired.client).toMatchObject({ form: "browser", session: true });
+    expect(paired.client.expiresAt!).toBeLessThanOrEqual(Date.now() + SESSION_GRANT_MAX_MS);
+    expect(s.d.grants.get(paired.client.id)).toBeDefined();
+    // a kept browser's grant is in the store, so a session's not being there says something
+    const other = await TunnelClient.pairing(s.fake, s.fake.pairGrant());
+    await other.connect();
+    const kept = (await other.call("pair.browser", { name: "Chrome on Windows" })).result as Paired;
+    const stored = s.d.store.kv.list("grants");
+    expect(stored).toContain(kept.client.id);
+    expect(stored).not.toContain(paired.client.id);
+  });
+
+  test("pair.browser anywhere but a pairing tunnel is not answered", async () => {
+    const s = await start();
+    expect(await s.ui.call("pair.browser", { name: "x" })).toMatchObject({ error: { data: { code: "unsupported" } } });
+    expect(s.d.grants.controllers()).toEqual([]);
   });
 
   test("the node refuses a pairing for another account, and any pairing with the switch off", async () => {

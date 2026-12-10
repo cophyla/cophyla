@@ -55,6 +55,46 @@ describe("view host", () => {
     expect(FRAME_SANDBOX.split(" ").sort()).toEqual(["allow-forms", "allow-scripts"]);
   });
 
+  test("a frame page of the host's own is handed what it asks for, and the view is readied when that page says its document loaded, not when the frame did", async () => {
+    const posted: { cophyla?: string; frame?: { method?: string; params?: { elsewhere?: string } }; answer?: string }[] = [];
+    const loads: unknown[] = [];
+    let hear: (ev: { source: unknown; data: unknown }) => void = () => {};
+    (globalThis as unknown as { window: unknown }).window = { addEventListener: (type: string, fn: typeof hear) => (type === "message" ? void (hear = fn) : undefined) };
+    const contentWindow = { postMessage: (m: unknown) => void posted.push(m as (typeof posted)[number]) };
+    (globalThis as unknown as { document: unknown }).document = {
+      createElement: () => ({ setAttribute: () => {}, addEventListener: (type: string, fn: unknown) => (type === "load" ? void loads.push(fn) : undefined), remove: () => {}, contentWindow, src: "" }),
+    };
+    const conn = {
+      state: { state: "connected", hello: { client: { scopes: [] } } },
+      connected: true,
+      request: async () => ({ views: [view("default", true, "v1")] }),
+      send: async () => ({}),
+    } as unknown as Connection;
+    const heard: unknown[] = [];
+    let unmounted = 0;
+    const page = {
+      message: (data: unknown, post: (m: unknown) => void): boolean => {
+        heard.push(data);
+        if (data === "ready") post({ answer: "the files" });
+        return data === "loaded";
+      },
+    };
+    const host = new ViewHost({ conn, cache: { replay: () => [] } as unknown as SnapshotCache, container: { replaceChildren: () => {} } as unknown as HTMLElement, stage: async () => ({ base: "https://app.test/frame/view#", page }), elsewhere: "not here", onUnmount: () => void unmounted++ });
+    await host.load();
+    expect(loads).toHaveLength(0);
+    hear({ source: {}, data: "ready" });
+    expect(heard).toEqual([]);
+    hear({ source: contentWindow, data: "ready" });
+    expect(posted).toEqual([{ answer: "the files" }]);
+    hear({ source: contentWindow, data: "loaded" });
+    expect(posted[1]!.frame).toMatchObject({ method: "host.ready", params: { elsewhere: "not here" } });
+    // the view loaded itself again: what was laid over it goes, and it is readied afresh
+    expect(unmounted).toBe(0);
+    hear({ source: contentWindow, data: "loaded" });
+    expect(unmounted).toBe(1);
+    expect(posted.filter((m) => m.frame?.method === "host.ready")).toHaveLength(2);
+  });
+
   test("a pause is kept from the view; a resumed hello ends it with nothing said; one that is not resumed is the gap and a new line", async () => {
     const posted: { frame: { method?: string; params?: unknown } }[] = [];
     const loads: (() => void)[] = [];

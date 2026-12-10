@@ -22,6 +22,7 @@ import { SessionLinger } from "./grants/linger.ts";
 import { grantMethods } from "./grants/methods.ts";
 import { PhoneInvites } from "./grants/phones.ts";
 import { Grants } from "./grants/store.ts";
+import type { RedeemHow } from "./grants/store.ts";
 import { Pairing } from "./api/pairing.ts";
 import { startApi } from "./api/server.ts";
 import { CodexHost } from "./assistant/codex.ts";
@@ -1619,8 +1620,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
    * and the relay access it needs to come back (without it the pairing fails and leaves no
    * row), and the LAN listener's address and key for when it is home.
    */
-  const accountPairing = async (name: string, login: string): Promise<AccountPaired> => {
-    const { controller: row, token } = grants.createController(name, { account: login });
+  const accountPairing = async (name: string, login: string, how: RedeemHow): Promise<AccountPaired> => {
+    // a browser's grant ends, and a shared computer's is never written: its page is all that holds the token
+    const { controller: row, token } = grants.createController(name, { account: login, ...(how.browser ? { form: "browser" as const } : {}), ...(how.session ? { session: true } : {}) });
     let relay: RelayAccess;
     try {
       relay = await cloud.relayAccess(row.id, row.name);
@@ -1630,7 +1632,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       throw new RpcError("unavailable", `the relay could not be granted: ${e instanceof Error ? e.message : String(e)}`, { provider: "server" });
     }
     grants.setRelay(row.id, true);
-    const pin = lan?.pin();
+    // a page on another origin cannot open the LAN listener: its certificate is this node's own
+    const pin = how.browser ? undefined : lan?.pin();
     return { token, client: { ...row, relay: true }, relay, ...(pin ? { lan: pin } : {}) };
   };
   // The node's terminals as clients see them: a row each, and the screens a client opens; a

@@ -119,6 +119,18 @@ export const ViewContent = z.object({
 });
 export type ViewContent = z.infer<typeof ViewContent>;
 
+/** One of a view's files by what is in it: the SHA-256 (hex) of the bytes as they are served, and how many. */
+export const ViewFileRef = z.object({
+  path: z.string(),
+  mime: z.string(),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  bytes: z.number().int().nonnegative(),
+});
+export type ViewFileRef = z.infer<typeof ViewFileRef>;
+
+/** The most files one `view.read` may name. */
+export const VIEW_READ_MAX = 256;
+
 export const UpdateComponent = z.enum(["platform", "brain", "model"]);
 
 /**
@@ -1005,6 +1017,19 @@ export const clientRequests = {
   "voice.hush": { params: z.object({ on: z.boolean() }), result: VoiceNext },
   "view.list": { params: Empty, result: z.object({ views: z.array(ViewManifest) }) },
   "view.get": { params: z.object({ id: z.string() }), result: ViewContent },
+  /**
+   * A view's files named by what is in them, without their bytes: for a host that keeps files
+   * by their hash, or gets them elsewhere, and asks for the rest with `view.read`.
+   */
+  "view.files": { params: z.object({ id: z.string() }), result: z.object({ id: z.string(), version: z.string(), files: z.array(ViewFileRef) }) },
+  /**
+   * Some of a view's files, each gzipped, as base64. `conflict` when the view is no longer at
+   * `version`: what was listed then is not what is served now.
+   */
+  "view.read": {
+    params: z.object({ id: z.string(), version: z.string(), paths: z.array(z.string()).min(1).max(VIEW_READ_MAX) }),
+    result: z.object({ files: z.array(z.object({ path: z.string(), gzip: z.string() })) }),
+  },
   "view.setDefault": { params: z.object({ id: z.string() }), result: Empty },
   /** Stages a view's files on the node for this client's frame: `base` is the URL its entry loads under. */
   "view.stage": { params: z.object({ id: z.string() }), result: z.object({ base: z.string(), version: z.string(), docFrame: z.string().optional() }) },
@@ -1027,6 +1052,15 @@ export const clientRequests = {
   "pair.account": {
     params: z.object({ name: z.string().min(1).max(64) }),
     result: z.object({ token: z.string(), client: Controller, relay: RelayAccess, lan: PairedLan.optional() }),
+  },
+  /**
+   * The same from a browser, at the hosted page: a grant of the form `browser`, which ends after
+   * thirty days, or a shared computer's with `keep: false`. A request of its own, so that a node
+   * from before it refuses the browser rather than grant it a phone's access, which has no end.
+   */
+  "pair.browser": {
+    params: z.object({ name: z.string().min(1).max(64), keep: z.boolean().optional() }),
+    result: z.object({ token: z.string(), client: Controller, relay: RelayAccess }),
   },
   /**
    * A phone's first frame, before `hello`, with the invite it was given: the grant it names

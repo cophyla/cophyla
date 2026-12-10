@@ -1,0 +1,10 @@
+// The hosted page's static host: dist-web/ and nothing that runs. `_headers` in the build says
+// what goes with each path. Deployed by scripts/deploy-web.ts, which builds and checks it first.
+{
+  "name": "cophyla-app",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "app.getcophyla.com", "custom_domain": true }],
+  "assets": { "directory": "./dist-web", "html_handling": "auto-trailing-slash", "not_found_handling": "404-page" }
+}

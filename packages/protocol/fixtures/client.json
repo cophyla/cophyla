@@ -286,6 +286,11 @@
     "voice.hush": { "params": [{ "on": true }, { "on": false }], "results": [{ "speak": false, "hushed": true }, { "speak": true, "target": "cli_01ARZ3NDEKTSV4RRFFQ69G5FB8", "name": "desktop" }] },
     "view.list": { "params": [{}], "results": [{ "views": [{ "id": "default", "name": "Chat", "entry": "index.html", "default": true, "source": "builtin" }] }] },
     "view.get": { "params": [{ "id": "default" }], "results": [{ "id": "default", "version": "1", "files": [{ "path": "index.html", "mime": "text/html", "text": "<!doctype html>" }, { "path": "icon.png", "mime": "image/png", "base64": "iVBORw0KGgo=" }] }] },
+    "view.files": {
+      "params": [{ "id": "default" }],
+      "results": [{ "id": "default", "version": "2f1c0a9b7e6d5c43", "files": [{ "path": "index.html", "mime": "text/html", "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "bytes": 1204 }] }]
+    },
+    "view.read": { "params": [{ "id": "default", "version": "2f1c0a9b7e6d5c43", "paths": ["index.html"] }], "results": [{ "files": [{ "path": "index.html", "gzip": "H4sIAAAAAAAAAw==" }] }] },
     "view.setDefault": { "params": [{ "id": "board" }], "results": [{}] },
     "view.stage": { "params": [{ "id": "default" }], "results": [{ "base": "https://192.168.1.44:4818/view/8f3a2c1d9e7b/", "version": "2" }, { "base": "https://192.168.1.44:4818/view/8f3a2c1d9e7b/", "version": "2", "docFrame": "https://192.168.1.44:4818/doc/frame.html" }] },
     "pair.start": { "params": [{}], "results": [{ "code": "482913", "url": "https://192.168.1.44:4818/?code=482913", "expiresAt": 1758197100000 }] },
@@ -296,6 +301,16 @@
         {
           "token": "9c2f…",
           "client": { "id": "ctl_01ARZ3NDEKTSV4RRFFQ69G5FC1", "name": "Pixel 8", "pairedAt": 1758196800000, "connected": false, "relay": true },
+          "relay": { "url": "https://orc.example", "peer": "ctl_01ARZ3NDEKTSV4RRFFQ69G5FC1", "token": "rly_3q2-7fWv0XcQkJ1Lm9ZpRtYuIoPaSdFgHjKl", "key": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
+        }
+      ]
+    },
+    "pair.browser": {
+      "params": [{ "name": "Chrome on Windows" }, { "name": "Library computer", "keep": false }],
+      "results": [
+        {
+          "token": "9c2f…",
+          "client": { "id": "ctl_01ARZ3NDEKTSV4RRFFQ69G5FC1", "name": "Chrome on Windows", "pairedAt": 1758196800000, "connected": false, "relay": true, "account": "octocat", "form": "browser", "expiresAt": 1760788800000 },
           "relay": { "url": "https://orc.example", "peer": "ctl_01ARZ3NDEKTSV4RRFFQ69G5FC1", "token": "rly_3q2-7fWv0XcQkJ1Lm9ZpRtYuIoPaSdFgHjKl", "key": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
         }
       ]

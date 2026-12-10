@@ -225,6 +225,8 @@ export interface HostReady {
   embed?: boolean;
   /** The host is a wide window with a pointer on a computer without being the desktop app: the page in a desktop browser. */
   desk?: boolean;
+  /** The host shows no other machine's desktop or pages: where one opens instead, in words for the user. */
+  elsewhere?: string;
   /** The host opens web tabs beside agents' chats and lays their pages over the view (`host.webtab`): the desktop app on Windows. */
   webTabs?: boolean;
 }
@@ -254,6 +256,8 @@ export interface ViewState {
   hostDocFrame?: string;
   /** The host lays a desktop over the view, beside the pane: the desktop app, and the page in a desktop browser. */
   hostEmbed: boolean;
+  /** The host shows no other machine's desktop or pages, and where one opens instead, in its words: the page at app.getcophyla.com. */
+  hostElsewhere?: string;
   /** The host is the page in a desktop browser: laid out and loaded as the desktop app is, though its client is a controller. */
   hostDesk: boolean;
   /** The host opens web tabs beside agents' chats (`host.webtab`): the desktop app on Windows. */
@@ -918,6 +922,8 @@ export function apply(state: ViewState, action: Action): ViewState {
       state.hostTalk = p.talk === true;
       state.hostFilePaths = p.filePaths === true;
       state.hostEmbed = p.embed === true;
+      if (typeof p.elsewhere === "string") state.hostElsewhere = p.elsewhere;
+      else delete state.hostElsewhere;
       state.hostDesk = p.desk === true;
       state.hostWebTabs = p.webTabs === true;
       state.hostMedia = p.media === true;

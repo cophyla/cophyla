@@ -21,7 +21,8 @@
     "@cophyla/protocol": "workspace:*",
     "@cophyla/relay": "workspace:*",
     "@cophyla/viewhost": "workspace:*",
-    "@cophyla/voicehost": "workspace:*"
+    "@cophyla/voicehost": "workspace:*",
+    "es-module-lexer": "^3.0.5"
   },
   "devDependencies": {
     "@capacitor/android": "^6",

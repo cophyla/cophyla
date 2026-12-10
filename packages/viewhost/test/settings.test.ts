@@ -845,6 +845,7 @@ describe("the host as a paired device", () => {
     expect(deviceEnds({ ...at, name: "Chrome on Windows", expiresAt: now + 30 * day }, now, "en-GB")).toBe("Its access ends on 5 November 2026 (in 30 days). Pair it again then, from a device that is already in.");
     expect(deviceEnds({ ...at, name: "Chrome on Windows", expiresAt: now + day / 2 }, now, "en-GB")).toMatch(/^Its access ends on [67] October 2026 \(tomorrow at the latest\)\. Pair it again then, from a device that is already in\.$/);
     expect(deviceEnds({ ...at, name: "Chrome on Windows", expiresAt: now - 1 }, now, "en-GB")).toBe("Its access has ended.");
+    expect(deviceEnds({ ...at, name: "Chrome on Windows", signedIn: true, expiresAt: now + 30 * day }, now, "en-GB")).toBe("Its access ends on 5 November 2026 (in 30 days). Sign in again then.");
     expect(deviceEnds({ ...at, name: "Pixel" }, now, "en-GB")).toBe("Its access has no end: it lasts until it is forgotten here or removed on the node.");
   });
 

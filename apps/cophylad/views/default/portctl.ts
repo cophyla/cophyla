@@ -131,6 +131,12 @@ export class PortsControl {
       this.link(already.url);
       return;
     }
+    // nothing is opened on the machine when this host could not show it
+    if (state.hostElsewhere !== undefined) {
+      ui.ports.errors.set(node, state.hostElsewhere);
+      this.d.draw();
+      return;
+    }
     ui.ports.errors.delete(node);
     ui.ports.opening.add(key);
     this.d.draw();

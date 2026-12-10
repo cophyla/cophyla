@@ -6,7 +6,7 @@
 // each: the pairing tunnel a phone opens with its account sign-in's grant, and the tunnel of
 // an invite's own relay peer, each to be handed a token.
 
-import { pairingPsk, PeerSession, pskFromHex, pskFromSecret } from "@cophyla/relay";
+import { ephemeral, pairingPsk, PeerSession, pskFromHex, pskFromSecret } from "@cophyla/relay";
 import type { InviteBody, RelayAccess } from "@cophyla/protocol";
 
 /** The LAN socket, the server relay, or a direct data channel (`direct.ts`), which only the link core opens, over the connection it has. */
@@ -110,6 +110,17 @@ export interface RelayTransportOptions {
   timeoutMs?: number;
 }
 
+let curve: Promise<{ curve?: "p256" }> | undefined;
+
+/** What the tunnel's key exchange runs on here: X25519, which the far end takes unasked, or P-256 in a browser from before WebCrypto had it. */
+function tunnelCurve(): Promise<{ curve?: "p256" }> {
+  curve ??= ephemeral("x25519").then(
+    () => ({}),
+    () => ({ curve: "p256" as const }),
+  );
+  return curve;
+}
+
 /** A tunnel through the server relay, as a transport; the node's `relay.close` ends it with 4409. */
 export function relayTransport(access: RelayAccess, opts: RelayTransportOptions = {}): Transport {
   return {
@@ -124,7 +135,7 @@ export function relayTransport(access: RelayAccess, opts: RelayTransportOptions 
         onclose: null,
       };
       const session = new PeerSession(
-        { url: access.url, token: access.token, peer: access.peer, psk: pskFromHex(access.key), ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) },
+        { url: access.url, token: access.token, peer: access.peer, psk: pskFromHex(access.key), ...(await tunnelCurve()), ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) },
         {
           onText: (text) => duplex.onmessage?.(text),
           onClose: (code, reason) => duplex.onclose?.(code, reason),
@@ -153,7 +164,7 @@ export function pairingTransport(server: string, grant: string, verifier: string
         onclose: null,
       };
       const session = new PeerSession(
-        { url: server, grant: { grant, verifier }, psk: await pairingPsk(), ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) },
+        { url: server, grant: { grant, verifier }, psk: await pairingPsk(), ...(await tunnelCurve()), ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) },
         {
           onText: (text) => duplex.onmessage?.(text),
           onClose: (code, reason) => duplex.onclose?.(code, reason),
@@ -182,7 +193,7 @@ export function inviteTransport(relay: NonNullable<InviteBody["relay"]>, secret:
         onclose: null,
       };
       const session = new PeerSession(
-        { url: relay.url, token: relay.token, peer: relay.peer, psk: await pskFromSecret(secret), kind: "enroll", ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) },
+        { url: relay.url, token: relay.token, peer: relay.peer, psk: await pskFromSecret(secret), kind: "enroll", ...(await tunnelCurve()), ...(opts.ws ? { ws: opts.ws } : {}), ...(opts.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}) },
         {
           onText: (text) => duplex.onmessage?.(text),
           onClose: (code, reason) => duplex.onclose?.(code, reason),

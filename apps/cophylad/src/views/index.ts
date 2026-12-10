@@ -1,5 +1,5 @@
-// `Views`: the view directories the daemon serves through `view.list`, `view.get` and
-// `view.setDefault`. Built-in views live in the daemon's own `views/` directory, so every
+// `Views`: the view directories the daemon serves through `view.list`, `view.get` (or, for a
+// host that keeps files by their hash, `view.files` and `view.read`) and `view.setDefault`. Built-in views live in the daemon's own `views/` directory, so every
 // host on every machine shows the same ones; the user's live under `~/.cophyla/views`, and a
 // user directory named like a built-in view is skipped. Each subdirectory with a valid
 // `view.json` whose `id` is the directory's name is a view; the default is remembered in
@@ -8,12 +8,13 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { RpcError, ViewManifest } from "@cophyla/protocol";
-import type { ToolSource, ViewContent } from "@cophyla/protocol";
+import type { ToolSource, ViewContent, ViewFileRef } from "@cophyla/protocol";
 import type { Bus } from "../bus.ts";
 import type { Logger } from "../log.ts";
 import type { Store } from "../store/index.ts";
-import { MANIFEST_FILE, toViewFile, versionOf, walk } from "./files.ts";
+import { MANIFEST_FILE, servedBytes, toViewFile, toViewFileRef, versionOf, walk } from "./files.ts";
 import type { Transpile } from "./files.ts";
 
 export const BUILTIN_VIEWS_DIR: string = join(import.meta.dir, "..", "..", "views");
@@ -64,6 +65,8 @@ export class Views {
    * transpiler takes `minify` as `Bun.build` does, though its types name only `minifyWhitespace`.
    */
   private transpiler = new Bun.Transpiler({ loader: "ts", target: "browser", minify: { whitespace: true, syntax: true, identifiers: true } } as Bun.TranspilerOptions);
+
+  private listed = new Map<string, { version: string; files: ViewFileRef[] }>();
 
   constructor(deps: ViewsDeps) {
     this.deps = deps;
@@ -117,6 +120,38 @@ export class Views {
       id,
       version: versionOf(files),
       files: served.map((f) => toViewFile(f.path, f.bytes, this.transpile)),
+    };
+  }
+
+  /**
+   * A view's files by the hash of what is served, for a host that keeps them by it. Working the
+   * hashes out means turning every file into what is served, so the last list of each view is
+   * kept until its version moves; the files themselves are not.
+   */
+  files(id: string): { id: string; version: string; files: ViewFileRef[] } {
+    const view = this.find(id);
+    const walked = walk(view.dir);
+    const version = versionOf(walked);
+    let listed = this.listed.get(id);
+    if (listed?.version !== version) {
+      listed = { version, files: walked.map((f) => toViewFileRef(f.path, f.bytes, this.transpile)) };
+      this.listed.set(id, listed);
+    }
+    return { id, ...listed };
+  }
+
+  /** Some of a view's files, gzipped: `conflict` once the view is past `version`, `not_found` for a path it does not have. */
+  read(id: string, version: string, paths: string[]): { files: { path: string; gzip: string }[] } {
+    const view = this.find(id);
+    const walked = walk(view.dir);
+    if (versionOf(walked) !== version) throw new RpcError("conflict", `view ${id} changed: list its files again`);
+    const by = new Map(walked.map((f) => [f.path, f]));
+    return {
+      files: [...new Set(paths)].map((path) => {
+        const f = by.get(path);
+        if (!f) throw new RpcError("not_found", `view ${id} has no ${path}`);
+        return { path, gzip: gzipSync(servedBytes(f.path, f.bytes, this.transpile)).toString("base64") };
+      }),
     };
   }
 

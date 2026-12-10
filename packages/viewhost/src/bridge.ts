@@ -1,6 +1,6 @@
 // One view's share of the host's connection. A view speaks the client protocol to the host
 // by postMessage in an envelope; the bridge validates each request, refuses the host's
-// own (`hello`, `pair.claim`, `pair.account`, `relay.info`: the ones with no scope, since they hand out
+// own (`hello`, `pair.claim`, `pair.account`, `pair.browser`, `relay.info`: the ones with no scope, since they hand out
 // credentials), unknown methods and anything outside the view's scopes, remaps ids into its own
 // namespace, forwards, and restores ids on the way back. A signal (a frame with a method
 // and no id, such as `chat.typing`) is forwarded unchanged when its scope is the view's.
@@ -55,7 +55,9 @@
 // page, back, forward, reloads it or opens its DevTools, for a view with the `sessions:write`
 // scope, and only there. A host that streams videos and sounds to the view's player (`media` in
 // `host.ready`: the desktop app, the phone app; media.ts) opens a stream with `host.media`, for a
-// view whose scopes take the read it names (`session.file` or `terminal.file`). DOM-free.
+// view whose scopes take the read it names (`session.file` or `terminal.file`). A host with no way
+// to show another machine's desktop or pages (the hosted page) says so in `host.ready`
+// (`elsewhere`), in words for the user, so a view asks no machine for one. DOM-free.
 
 import { clientRequests, ErrorCode, failure, notification, notificationScope, protocolError, requestScope, RpcError, RpcNotification, RpcRequest, signalScope } from "@cophyla/protocol";
 import { MEDIA_READS } from "./media.ts";
@@ -102,6 +104,8 @@ export interface HostReady {
   webTabs?: true;
   /** The host streams a video or a sound to the player in the document frame from a URL of its own (`host.media`): the desktop app, the phone app. */
   media?: true;
+  /** The host shows no other machine's desktop or pages: where to open one instead, in words for the user. */
+  elsewhere?: string;
 }
 
 /** A view's `voice.ptt` as the host's voice takes it: the press, the release or the cancel, and when the user did it. */
@@ -162,6 +166,8 @@ export interface BridgeConfig {
   webTabs?: boolean;
   /** The host streams media and answers `host.media` through `host` (`media` in `host.ready`); absent, `host.media` answers `unsupported`. */
   media?: boolean;
+  /** Where to open another machine's desktop or pages, on a host that shows none (`elsewhere` in `host.ready`). */
+  elsewhere?: string;
 }
 
 /** The requests a view may make of the host itself, by method. */
@@ -241,6 +247,7 @@ export class Bridge {
   private desk: boolean;
   private webTabs: boolean;
   private media: boolean;
+  private elsewhere?: string;
   private n = 0;
   /** The host's microphone as last said, so a view that loads while it is off hears it. */
   private micState: HostMic = {};
@@ -297,6 +304,7 @@ export class Bridge {
     this.desk = cfg.desk === true;
     this.webTabs = cfg.webTabs === true;
     this.media = cfg.media === true;
+    if (cfg.elsewhere !== undefined) this.elsewhere = cfg.elsewhere;
     this.io = io;
   }
 
@@ -463,6 +471,7 @@ export class Bridge {
     if (this.desk) params.desk = true;
     if (this.webTabs && this.host) params.webTabs = true;
     if (this.media && this.host) params.media = true;
+    if (this.elsewhere !== undefined) params.elsewhere = this.elsewhere;
     this.io.toView(notification("host.ready", params));
     this.io.toView(notification("host.state", { connected: true }));
     if (this.hasTalk && this.micState.error !== undefined) this.io.toView(notification("host.mic", this.micState));

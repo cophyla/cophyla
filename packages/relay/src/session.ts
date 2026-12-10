@@ -51,9 +51,12 @@ interface Pending {
 
 export class PeerSessionError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  /** Why the socket was closed, when that is what ended the request. */
+  readonly closed?: string;
+  constructor(code: string, message: string, closed?: string) {
     super(message);
     this.code = code;
+    if (closed !== undefined) this.closed = closed;
   }
 }
 
@@ -270,7 +273,7 @@ export class PeerSession {
   private onClosed(code: number, reason: string): void {
     if (this.closed) return;
     this.closed = true;
-    for (const p of this.pending.values()) p.reject(new PeerSessionError("unavailable", `relay: closed (${code} ${reason})`));
+    for (const p of this.pending.values()) p.reject(new PeerSessionError("unavailable", `relay: closed (${code} ${reason})`, reason));
     this.pending.clear();
     this.events.onClose?.(code, reason);
   }

@@ -16,7 +16,9 @@
 // so a view cannot open pages the user never asked for. What a view saves with `host.savePrefs`
 // is kept in this page's storage, under the view's id, and comes back in its `host.ready`.
 // Where the files come from is the host's: the desktop app fetches them with `view.get` and
-// stages them on its native side, the controller asks the node for a `view.stage` ticket.
+// stages them on its native side, the controller asks the node for a `view.stage` ticket, and
+// the hosted page, which has neither, loads a page of its own in the frame and hands it the
+// files by message (`Staged.page`).
 // Staging also says where the host serves the document frame, when it does, and the view is
 // told in its `host.ready`. A host that lays stream pages over the view (`embed`) hears when
 // what it laid there must go under the page's own layers (`onOverlay`, while the picker or
@@ -45,12 +47,20 @@ import type { SnapshotCache } from "./snapshot.ts";
 /**
  * Where a view's files are served for the frame: `base` + the manifest's entry is the URL;
  * `version` is what was staged when the host knows it; `docFrame` where the host serves the
- * document frame, when it does.
+ * document frame, when it does; `page` when what the frame loads is a page of the host's own
+ * that is handed the view's files by message, rather than the view's entry.
  */
 export interface Staged {
   base: string;
   version?: string;
   docFrame?: string;
+  page?: ViewPage;
+}
+
+/** The host's side of a frame page that takes the view's files by message: the hosted page, which has nowhere to serve them from. */
+export interface ViewPage {
+  /** A message from the frame that is not the view's own; `post` answers it. True once the view's document has loaded. */
+  message(data: unknown, post: (message: unknown) => void): boolean;
 }
 
 export interface ViewHostDeps {
@@ -81,6 +91,8 @@ export interface ViewHostDeps {
   webTabs?: boolean;
   /** The host streams videos and sounds to the view's player (`host.media`, through `host`; media.ts): the desktop app, the phone app. */
   media?: boolean;
+  /** The host shows no other machine's desktop or pages, and says where one opens instead: the hosted page. */
+  elsewhere?: string;
   /** The view's document went: replaced, or reloaded by the view itself. What the host laid over it goes. */
   onUnmount?: () => void;
   /** The picker or the settings opened (`true`) or both are closed again: what the host laid over the view hides meanwhile. */
@@ -100,6 +112,10 @@ interface Mounted {
   manifest: ViewManifest;
   /** Where the view stands: told the line is open, or kept as it was while the host stepped away. */
   link?: "up" | "paused";
+  /** The host's own frame page, when the files go in by message. */
+  page?: ViewPage;
+  /** The view's document loaded. */
+  loaded: () => void;
 }
 
 /** The view the host shows from a `view.list`: the default, else the first. */
@@ -283,6 +299,7 @@ export class ViewHost {
         ...(this.deps.embed ? { embed: true } : {}),
         ...(this.deps.webTabs ? { webTabs: true } : {}),
         ...(this.deps.media ? { media: true } : {}),
+        ...(this.deps.elsewhere !== undefined ? { elsewhere: this.deps.elsewhere } : {}),
         ...(this.deps.desk ? { desk: true } : {}),
         prefs: prefsStore(this.deps.store ?? pageStorage(), manifest.id),
       },
@@ -291,12 +308,8 @@ export class ViewHost {
         toView: (msg) => frame.contentWindow?.postMessage(envelope(msg), "*"),
       },
     );
-    this.mounted = { frame, bridge, manifest };
-    // Kept by the bridge until the view is ready to hear it.
-    if (this.deps.talk && this.deps.voice) bridge.mic(hostMic(this.deps.voice));
-    if (this.recordingNow) bridge.recording(true);
     let loaded = false;
-    frame.addEventListener("load", () => {
+    const onLoaded = (): void => {
       if (this.mounted?.frame !== frame) return;
       // the view loaded itself again: what the host laid over its last document goes
       if (loaded) this.deps.onUnmount?.();
@@ -310,7 +323,13 @@ export class ViewHost {
         bridge.disconnected();
         if (m) delete m.link;
       }
-    });
+    };
+    this.mounted = { frame, bridge, manifest, loaded: onLoaded, ...(staged.page ? { page: staged.page } : {}) };
+    // Kept by the bridge until the view is ready to hear it.
+    if (this.deps.talk && this.deps.voice) bridge.mic(hostMic(this.deps.voice));
+    if (this.recordingNow) bridge.recording(true);
+    // A page of the host's own loads before the view's document does: that page says when the view's has.
+    if (!staged.page) frame.addEventListener("load", onLoaded);
     container.replaceChildren(frame);
   }
 
@@ -449,7 +468,11 @@ export class ViewHost {
   private onMessage(ev: MessageEvent): void {
     const m = this.mounted;
     if (!m || !m.frame.contentWindow || ev.source !== m.frame.contentWindow) return;
-    if (!isEnvelope(ev.data)) return;
+    if (!isEnvelope(ev.data)) {
+      const to = m.frame.contentWindow;
+      if (m.page?.message(ev.data, (message) => to.postMessage(message, "*"))) m.loaded();
+      return;
+    }
     m.bridge.fromView(ev.data);
   }
 

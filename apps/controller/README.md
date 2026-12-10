@@ -39,6 +39,41 @@ lan status` show its SHA-256 fingerprint to check it against. A certificate of y
 a name you own (`[controller] cert_file`, `key_file`) is served under that name with no
 warning.
 
+## At an address of its own
+
+`app.getcophyla.com` is the same page served by a static host, for a browser anywhere
+(`src/web.ts`). It signs in with GitHub, as the phone app does, and pairs with the account's
+primary through the relay (`pair.browser`): a browser's access, which ends after thirty days, or a
+shared computer's. Then the relay carries the link, and a data channel takes it over where the
+node has direct connections on. There is no LAN socket: the node's certificate is its own, and a
+page cannot accept it for another origin.
+
+The page is the latest, whatever the node runs; the view is the node's. Its files are named by
+their hash (`view.files`) and taken from this browser's storage, from `v/` beside the page, where
+the build puts the built-in views', or from the node (`view.read`), so a view of the user's own
+and one ahead of any release work too. They go into a frame that has only blobs to load from:
+`src/web/viewframe.ts` is the page in it and `src/web/viewdoc.ts` what rewrites a view for it. A
+view made of several pages shows its first: a link from one to another leads nowhere there.
+
+A remote desktop, another machine's ports and streamed media do not open there yet, and the view
+says so before it asks a machine for one. A tab hidden for five minutes on the relay steps away
+until it is looked at, since what it is sent counts against the account's month; on a data channel
+it stays, and goes on showing agents' questions as notifications. One of a browser's tabs has the
+link at a time: they are one device to the node and one peer to the relay, so a second tab says
+the first has it, and takes it over when asked or when the first closes.
+
+Whoever can change what that address serves can act as every browser signed in there, so it
+serves files and runs nothing; `src/web/site.ts` is what goes with each path, as `_headers` and for
+the local server alike. `scripts/deploy-web.ts` builds from a commit, puts it up (`wrangler.jsonc`)
+and reads the site back against the build. It goes out before the platform release it was built
+with, or with it: the page refuses requests it does not know.
+
+```
+bun run apps/controller/scripts/build.ts --web --origin http://127.0.0.1:4830 --server http://127.0.0.1:8080
+bun run apps/controller/scripts/serve-web.ts       # dist-web/ as the static host serves it; WEB_APP_URL on the server points here
+bun run apps/controller/scripts/deploy-web.ts      # what would go live; --yes puts it there, --check reads it back
+```
+
 ## Installed as an app
 
 The page can be installed as an app of its own: a window with the frog's icon and no address
@@ -113,6 +148,7 @@ with no menu button gets the view's own, in a thin bar at the top.
 | `src/app.ts` | the app: `boot(platform)` wires pairing, the link, the view host, voice (`@cophyla/voicehost`'s `VoiceHost`: the microphone, the wake word, the speaker) and the screens over what a platform supplies |
 | `src/main.ts` | the browser entry: the page's own socket back to the origin that served it, views staged by the node under a ticket, the credential in the page's storage or, on a shared computer, in its memory; the key read from the link's fragment; the `desk` form picked at load. LAN only (`connect-src 'self'`) |
 | `src/native.ts` | the Capacitor entry: the pinned native socket, the relay transport, views written to the app's storage, push registration and deep links, the phone's background and network signals |
+| `src/web.ts`, `src/web/` | the hosted entry, at app.getcophyla.com: `signin.ts` the trip to GitHub and back, `stage.ts` where a view's files come from, `viewdoc.ts` and `viewframe.ts` the document they become and the frame it runs in, `hidden.ts` a hidden tab off the relay, `seat.ts` which tab has the link, `site.ts` the headers its static host sends |
 | `src/link-core.ts` | the link, shaped as the `TauriIo` the shared view host expects: `pair.claim`, `invite.redeem` and `hello` said for itself (`redeem` races an invite's pinned LAN addresses, with their head start, against its relay peer, then says hello on the same LAN socket or comes back through the relay on the phone's own access), backoff while visible, kept two minutes out of sight with the node told (`client.away`) and closed after, paused rather than lost, the client taken up again on the next hello (`resume`, and `move` between transports, the new one's notifications held for the old one's `client.moved`), the transport chooser (LAN first, the relay when the LAN cannot be reached, at once on the network where it carried the link last, the LAN tried again every minute and on a network change), `relay.info` asked for on a LAN hello that finds the access missing |
 | `src/transport.ts` | the two transports behind one `Duplex`: a WebSocket to the LAN listener, and a `PeerSession` from `@cophyla/relay` to the server's `/ws/relay` — the E2E tunnel the node's daemon is the other end of; and two used once each, the account sign-in's pairing tunnel and an invite's own relay peer, keyed from the invite's secret |
 | `src/pairing.ts` | the credential — token, controller, name, LAN URLs, relay access, the node's address and key — in the page's storage or the app's preferences, and parsing a typed code, an address or an invite (`parseInviteLink`: a computer's invite, one run out or one with no way to its node is refused with a word for the user; `inviteLanNodes` the addresses to pin); beside it, the listen switch's off |
@@ -217,6 +253,8 @@ an invite redeemed on its pinned LAN address or, the LAN silent past its head st
 relay peer, a spent one and one cut off settled once, and none on a phone paired already.
 `test/controller.test.ts` also reads invites back from their text and their link, and refuses
 the rest. `test/transport.test.ts` opens both transports against fakes.
+`test/web.test.ts` covers the hosted page's parts: a view rewritten for its frame, where each file
+is read from, the sign-in's return, a hidden tab, two tabs, the headers, and the link's endings there.
 `test/native.test.ts` covers the native pieces: the pin recorded at pairing and a mismatch
 refused without a retry, registration replayed until acknowledged, deep links (percent-encoded
 option ids included) answered or dropped after a minute, and staging — per-version files, the

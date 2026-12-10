@@ -42,7 +42,7 @@ cophyla-net and cophyla-mcp need Rust, and the phone app needs the Android SDK (
 | `packages/wake` | the wake word's streaming pipeline, run by the daemon and by the phone |
 | `apps/cophylad` | the daemon, and the built-in views it serves |
 | `apps/ui` | the desktop app: a Tauri 2 shell and the host page that loads views |
-| `apps/controller` | the phone app the daemon serves over TLS: the same view host, plus the microphone, the wake word and the speaker |
+| `apps/controller` | Cophyla off its machine: the page the daemon serves over TLS, the phone app around it, and the page at app.getcophyla.com; the same view host, plus the microphone, the wake word and the speaker |
 | `apps/installer` | the launcher, the Windows installer and the release scripts: staging, signing, the feed |
 | `apps/net` | cophyla-net, the helper that holds direct connections to phones and other nodes |
 | `apps/vscode` | the VS Code extension that opens terminals on tether |

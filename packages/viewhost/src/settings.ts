@@ -1354,6 +1354,8 @@ export interface DeviceSettingsState {
   installable?: boolean;
   /** Whether agents' questions show as the system's notifications here, where the host can turn them off. */
   askPopups?: boolean;
+  /** It came in by signing in with the account, and would again: the hosted page. */
+  signedIn?: boolean;
 }
 
 /** The host as the paired device it is: what it says of itself, and how it is forgotten. */
@@ -1379,7 +1381,7 @@ export function deviceEnds(d: DeviceSettingsState, now: number = Date.now(), loc
   const days = Math.ceil((d.expiresAt - now) / 86_400_000);
   const on = new Date(d.expiresAt).toLocaleDateString(locale, { day: "numeric", month: "long", year: "numeric" });
   if (days <= 0) return "Its access has ended.";
-  return `Its access ends on ${on} (${days === 1 ? "tomorrow at the latest" : `in ${days} days`}). Pair it again then, from a device that is already in.`;
+  return `Its access ends on ${on} (${days === 1 ? "tomorrow at the latest" : `in ${days} days`}). ${d.signedIn ? "Sign in again then." : "Pair it again then, from a device that is already in."}`;
 }
 
 export interface SettingsPanelDeps {
@@ -1421,7 +1423,7 @@ export interface PageEntry {
 }
 
 /** The pages a host shows: every one, Updates on a host that can check, and the paired device's only on a host that is one. */
-export function settingsPages(o: { device: boolean; microphone: boolean; updates?: boolean }): PageEntry[] {
+export function settingsPages(o: { device: boolean; microphone: boolean; updates?: boolean; signedIn?: boolean }): PageEntry[] {
   const pages: PageEntry[] = [
     { id: "sessions", label: "Sessions", lead: "Which of your agent sessions Cophyla connects to. A session that is not connected stays out of its lists, its chat and other agents' messages, and asks its questions in its own window." },
     { id: "accounts", label: "Accounts", lead: "The accounts sessions start under, and how Cophyla starts them. It uses the usual account, and another signed-in one only when that one nears its limit." },
@@ -1439,7 +1441,7 @@ export function settingsPages(o: { device: boolean; microphone: boolean; updates
     { id: "listeners", label: "Listeners", lead: "What wakes Cophyla besides your messages: what it set itself to hear when you asked, and the agents it started. Each wake-up is a model call." },
   ];
   if (o.updates) pages.push({ id: "updates", label: "Updates", lead: "Cophyla reads its release feed every hour and gets a new version ready by itself. Check now to get one at once." });
-  if (o.device) pages.push({ id: "device", label: "This browser", lead: "This page is paired with the node as a device of its own. What it may do was decided where it was added, and ends by itself." });
+  if (o.device) pages.push({ id: "device", label: "This browser", lead: o.signedIn ? "This page signed in with your account and is a device of its own: Machines and account lists it, and can end it from anywhere." : "This page is paired with the node as a device of its own. What it may do was decided where it was added, and ends by itself." });
   return pages;
 }
 
@@ -1800,7 +1802,7 @@ export class SettingsPanel {
     const layer = this.layer;
     const model = this.model;
     if (!layer || !model) return;
-    const pages = settingsPages({ device: this.deps.device !== undefined, microphone: this.deps.voice !== undefined, updates: this.deps.updates !== undefined });
+    const pages = settingsPages({ device: this.deps.device !== undefined, microphone: this.deps.voice !== undefined, updates: this.deps.updates !== undefined, signedIn: this.deps.device?.state().signedIn === true });
     const entry = pages.find((p) => p.id === this.page) ?? pages[0]!;
     const body = layer.querySelector<HTMLElement>(".host-settings-page")!;
     const scrolled = body.scrollTop;
@@ -2265,7 +2267,7 @@ export class SettingsPanel {
     rows.push(
       row({
         label: "Forget this browser",
-        help: this.forgetAsked ? "It will have to be paired again, with a new key or code from a device that is already in." : "Ends its access on the node and removes what it keeps here.",
+        help: this.forgetAsked ? (d.signedIn ? "It will have to sign in again." : "It will have to be paired again, with a new key or code from a device that is already in.") : "Ends its access on the node and removes what it keeps here.",
         control: [keep, forget],
         ...(this.forgetNote ? { note: this.forgetNote } : {}),
       }),
