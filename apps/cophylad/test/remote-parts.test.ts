@@ -6,7 +6,7 @@
 // each platform keeps them; its own window opened bare.
 
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RemoteConfig } from "../src/config/schema.ts";
@@ -48,7 +48,7 @@ describe("remote parts", () => {
   });
 
   test("a missing host or viewer is installed through the platform's package manager; a failure names its last words", async () => {
-    expect(installCommand("apollo", "windows")).toEqual(["winget", "install", "-e", "--id", "ClassicOldSong.Apollo", "--accept-package-agreements", "--accept-source-agreements"]);
+    expect(installCommand("apollo", "windows")).toBeUndefined();
     expect(installCommand("moonlight", "windows")!.slice(0, 5)).toEqual(["winget", "install", "-e", "--id", "MoonlightGameStreamingProject.Moonlight"]);
     expect(installCommand("sunshine", "macos")).toEqual(["brew", "install", "lizardbyte/homebrew/sunshine"]);
     expect(installCommand("moonlight", "macos")).toEqual(["brew", "install", "--cask", "moonlight"]);
@@ -57,11 +57,41 @@ describe("remote parts", () => {
     expect(installCommand("apollo", "linux")).toBeUndefined();
     const ok = remoteSeams();
     const lines: string[] = [];
-    await install("apollo", { exec: ok.exec, os: "windows", onLine: (l) => lines.push(l) });
+    await install("moonlight", { exec: ok.exec, os: "windows", onLine: (l) => lines.push(l) });
     expect(lines).toContain("Successfully installed");
     const bad = remoteSeams({ installOk: false });
-    await expect(install("apollo", { exec: bad.exec, os: "windows" })).rejects.toThrow(/winget exited 1/);
+    await expect(install("moonlight", { exec: bad.exec, os: "windows" })).rejects.toThrow(/winget exited 1/);
     await expect(install("apollo", { exec: ok.exec, os: "linux" })).rejects.toThrow(/no package manager install/);
+  });
+
+  test("Apollo on Windows is its setup program, downloaded by winget and run silently as an administrator; a declined prompt is said", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cophyla-test-apollo-setup-"));
+    try {
+      const ok = remoteSeams();
+      const lines: string[] = [];
+      await install("apollo", { exec: ok.exec, os: "windows", dir, onLine: (l) => lines.push(l) });
+      expect(ok.commands[0]).toBe(`winget download -e --id ClassicOldSong.Apollo --accept-package-agreements --accept-source-agreements --download-directory ${join(dir, "apollo-setup")}`);
+      expect(ok.commands[1]!.startsWith("powershell -NoProfile -NonInteractive -Command ")).toBe(true);
+      expect(ok.commands[1]).toContain("-Verb RunAs");
+      expect(ok.commands[1]).toContain("'/S'");
+      expect(ok.setupRan).toBe(join(dir, "apollo-setup", "Apollo_0.4.6_X64_portable_en-US.exe"));
+      expect(lines).toContain("waiting for an administrator to approve Apollo's setup on this computer's screen");
+      // what it downloaded is gone once it ran
+      expect(existsSync(join(dir, "apollo-setup"))).toBe(false);
+
+      const declined = remoteSeams();
+      declined.setupCode = 1223;
+      await expect(install("apollo", { exec: declined.exec, os: "windows", dir })).rejects.toThrow("Windows asked for an administrator on this computer to install Apollo, and the prompt was declined");
+      const failed = remoteSeams();
+      failed.setupCode = 2;
+      await expect(install("apollo", { exec: failed.exec, os: "windows", dir })).rejects.toThrow("Apollo's setup failed (exit 2)");
+      const none = remoteSeams({ installOk: false });
+      await expect(install("apollo", { exec: none.exec, os: "windows", dir })).rejects.toThrow(/winget exited 1: No package found/);
+      expect(none.commands.some((c) => c.startsWith("powershell"))).toBe(false);
+      await expect(install("apollo", { exec: ok.exec, os: "windows" })).rejects.toThrow(/needs a folder/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("brew is found off the PATH where Homebrew installs it, and its absence is said plainly", async () => {

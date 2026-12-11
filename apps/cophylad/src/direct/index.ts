@@ -107,6 +107,28 @@ export class Direct {
     return this.deps.store.meta.get(ENABLED_KEY) === "1";
   }
 
+  /** What the owner chose: switched on, switched off, or nothing yet (off). */
+  get choice(): "on" | "off" | undefined {
+    const kept = this.deps.store.meta.get(ENABLED_KEY);
+    return kept === "1" ? "on" : kept === "0" ? "off" : undefined;
+  }
+
+  /** Why the helper is not ready, when it said. */
+  get reason(): string | undefined {
+    return this.phase.reason;
+  }
+
+  /** Whether the helper is ready within `ms`: for a stream that needs it, just after the switch. */
+  async whenReady(ms: number): Promise<boolean> {
+    const end = Date.now() + ms;
+    while (!this.ready) {
+      // off just after the switch is the helper not started yet; off with the switch off, or unavailable, is final
+      if (Date.now() >= end || this.phase.state === "unavailable" || (this.phase.state === "off" && !this.enabled)) return this.ready;
+      await Bun.sleep(100);
+    }
+    return true;
+  }
+
   /** Why it cannot run on this account now, whatever the switch says. */
   private blocked(): string | undefined {
     if (!this.deps.cloud.signedIn) return "sign in to use direct connections";

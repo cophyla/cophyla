@@ -119,8 +119,24 @@ export interface RemoteDeps {
   pipes?: PipeHub;
   /** The stream listener's port, while it is up: where a browser on this network frames a stream page from. */
   streamPort?: () => number | undefined;
-  /** This node's direct connections: the TURN servers a stream's own WebRTC uses, and the router's mapping of its ports. */
-  direct?: { readonly ready: boolean; iceServers(): Promise<unknown>; request(method: string, params: unknown): Promise<unknown> };
+  /**
+   * This node's direct connections: the TURN servers a stream's own WebRTC uses, and the router's
+   * mapping of its ports. A viewer on another network needs them; sharing switches them on,
+   * unless the owner switched them off (`choice`).
+   */
+  direct?: {
+    readonly ready: boolean;
+    /** The owner's switch: on, off, or never chosen. */
+    readonly choice?: "on" | "off";
+    /** Why they are not ready, when they said. */
+    readonly reason?: string;
+    /** Switches them on; refused, in words, where they cannot run. */
+    switchOn?(): Promise<void>;
+    /** Whether they are ready within `ms`. */
+    whenReady?(ms: number): Promise<boolean>;
+    iceServers(): Promise<unknown>;
+    request(method: string, params: unknown): Promise<unknown>;
+  };
   /** The name this node's web viewer pairs with a host under: `<name> web`, a sign-in door's own `<name> sign-in`. */
   viewerName?: () => string;
   /** The machine's sign-in door, told with this node's state. */
@@ -153,6 +169,8 @@ interface Owner {
 export const DOOR_VIEWER_SUFFIX = " sign-in";
 /** How long a viewer has to show it kept a pairing the host accepted. */
 const PAIR_CONFIRM_MS = 15_000;
+/** How long a stream waits for this node's direct connections, switched on for it. */
+const DIRECT_WAIT_MS = 20_000;
 /** Polls the host may miss before it is called unavailable. */
 const MISSES = 3;
 /** Reads of the host's list, 250 ms apart, for a client it just paired to show up. */
@@ -318,6 +336,37 @@ export class Remote {
     if (!this.enabled) this.log.info("desktop sharing switched on");
     this.deps.store.meta.set(ENABLED_KEY, "1");
     if (this.host.status === "off" || this.host.status === "unavailable") this.start();
+    void this.withDirect();
+  }
+
+  /**
+   * Sharing reaches a viewer on another network through this node's direct connections (the
+   * stream's WebRTC), so they come on with it, unless the owner switched them off: a machine
+   * shared with them never switched on said it was ready while no viewer elsewhere could connect.
+   */
+  private async withDirect(): Promise<void> {
+    const d = this.deps.direct;
+    if (!d?.switchOn || d.ready || d.choice !== undefined || !this.enabled) return;
+    try {
+      await d.switchOn();
+      this.log.info("direct connections switched on with sharing");
+    } catch (e) {
+      this.log.warn("direct connections did not come on with sharing", { reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  /** A stream's WebRTC needs this node's direct connections: on already, switched on now, or why not, in words. */
+  private async directForStream(): Promise<void> {
+    const d = this.deps.direct;
+    if (d?.ready) return;
+    const name = this.deps.nodeName;
+    if (!d?.whenReady) throw new RpcError("unavailable", "the host's direct connections are not on");
+    if (d.choice === "off") throw new RpcError("unavailable", `direct connections are switched off on ${name}, and a viewer on another network needs them: switch them on in its settings`);
+    if (d.choice === undefined && d.switchOn) {
+      await d.switchOn();
+      this.log.info("direct connections switched on for a stream");
+    }
+    if (!(await d.whenReady(DIRECT_WAIT_MS))) throw new RpcError("unavailable", `direct connections on ${name} did not come up${d.reason ? `: ${d.reason}` : ""}`);
   }
 
   /**
@@ -404,6 +453,7 @@ export class Remote {
       await install(kind, {
         exec: this.exec,
         os: this.os,
+        dir: this.deps.dir,
         onLine: (line) => {
           if (this.host.status === "installing") this.setHost({ kind, status: "installing", step: line.slice(0, 120) });
         },
@@ -456,6 +506,8 @@ export class Remote {
     this.up = true;
     this.setHost({ kind, status: "ready" });
     this.log.info("remote host ready", { host: hostLabel(located), name: this.deps.nodeName });
+    // a machine shared before sharing switched them on: on now
+    void this.withDirect();
     this.schedule();
   }
 
@@ -900,8 +952,8 @@ export class Remote {
     this.requireHost();
     if (!this.config.web) throw new RpcError("unsupported", "this node serves no web viewer: [remote] web is off");
     if (transport === "webrtc") {
-      const direct = this.deps.direct;
-      if (!direct?.ready) throw new RpcError("unavailable", "the host's direct connections are not on");
+      await this.directForStream();
+      const direct = this.deps.direct!;
       // the stream's own WebRTC reads the TURN servers from the file this writes
       await direct.iceServers();
       const ports = Array.from({ length: WEB_RTC_PORTS.max - WEB_RTC_PORTS.min + 1 }, (_, i) => WEB_RTC_PORTS.min + i);

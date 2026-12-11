@@ -405,6 +405,20 @@ describe("Devices: who can view a desktop", () => {
     expect([row!.name, row!.words, row!.forget]).toEqual(["Phones and browsers", "through Laptop's web viewer", "Revoke"]);
   });
 
+  test("a machine lent as hands, seen from another: no Share or Stop sharing, which it refuses from here, but Retry, and where its sharing is switched", () => {
+    const state = cluster();
+    remote(state, { node: MAC, host: { kind: "none", status: "off" }, streaming: false, viewers: [] });
+    expect(card(state, MAC)).toMatchObject({ share: false, stop: false, retry: false, note: "its owner shares it, in Cophyla on that machine" });
+    remote(state, { node: MAC, host: { kind: "apollo", status: "unavailable", reason: "the host does not answer" }, streaming: false, viewers: [] });
+    expect(card(state, MAC)).toMatchObject({ share: false, stop: false, retry: true });
+    remote(state, { node: MAC, host: { kind: "apollo", status: "ready" }, streaming: false, viewers: [] });
+    expect(card(state, MAC)).toMatchObject({ share: false, stop: false, connect: true });
+    // a full member keeps its switch from here
+    remote(state, { node: LAPTOP, host: { kind: "none", status: "off" }, streaming: false, viewers: [] });
+    expect(card(state, LAPTOP)).toMatchObject({ share: true, stop: false });
+    expect(card(state, LAPTOP).note).toBeUndefined();
+  });
+
   test("a desktop's state in words: not shared, shared, being watched, coming up, failing", () => {
     expect(desktopWords({ host: { kind: "none", status: "off" }, streaming: false })).toBe("Not shared");
     expect(desktopWords({ host: { kind: "apollo", status: "ready" }, streaming: false })).toBe("Shared");

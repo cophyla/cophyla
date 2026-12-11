@@ -5,9 +5,12 @@
 // never bundled. Apollo installs as `sunshine.exe` under `Apollo\`, so the kind is read off
 // the path, not the file name. Apollo is Windows-only; on macOS Sunshine is a formula in
 // LizardByte's tap, not a cask, and Homebrew's `brew` is often off a GUI start's PATH, so it
-// is also looked for where its installer puts it.
+// is also looked for where its installer puts it. winget's package of Apollo is typed
+// portable, so `winget install` copies its setup program and never runs it (and says it is
+// installed from then on): Apollo's setup is taken with `winget download` instead and run
+// silently as an administrator (`installApolloWindows`).
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { RemoteConfig } from "../config/schema.ts";
 import type { Exec } from "../sidecars/tts-py.ts";
@@ -99,7 +102,8 @@ export function installCommand(what: HostKind | "moonlight", os: HostOs): string
   const flatpak = (app: string) => ["flatpak", "install", "-y", "flathub", app];
   switch (what) {
     case "apollo":
-      return os === "windows" ? winget("ClassicOldSong.Apollo") : undefined;
+      // Windows-only, and winget's package of it installs nothing: `installApolloWindows`
+      return undefined;
     case "sunshine":
       return os === "windows" ? winget("LizardByte.Sunshine") : os === "macos" ? brew("lizardbyte/homebrew/sunshine") : flatpak("dev.lizardbyte.app.Sunshine");
     case "moonlight":
@@ -121,10 +125,58 @@ export interface InstallDeps {
   brew?: string;
   /** Each line the installer prints, for `remote.state.host.step`. */
   onLine?: (line: string) => void;
+  /** A folder of cophylad's for a setup program it downloads: Apollo's on Windows. */
+  dir?: string;
+}
+
+/** Windows' code for a consent prompt that was declined. */
+const ERROR_CANCELLED = 1223;
+
+/**
+ * Starts `$env:COPHYLA_SETUP` elevated and silent (`/S`, NSIS), waits for it, and exits with its
+ * code, or 1223 when the consent prompt was declined. A child PowerShell waits on the prompt,
+ * not the daemon. The path comes in the environment, so nothing in it is quoted.
+ */
+const ELEVATED_SETUP = [
+  "$ErrorActionPreference = 'Stop'",
+  "try { $p = Start-Process -FilePath $env:COPHYLA_SETUP -ArgumentList '/S' -Verb RunAs -Wait -PassThru; exit $p.ExitCode }",
+  `catch { $e = $_.Exception; while ($e) { if ($e.NativeErrorCode -eq ${ERROR_CANCELLED}) { exit ${ERROR_CANCELLED} }; $e = $e.InnerException }; Write-Output $_.Exception.Message; exit 1 }`,
+].join("\n");
+
+/**
+ * Apollo on Windows: its setup program, which winget downloads and checks against its hash,
+ * run silently as an administrator. Windows asks for one on this machine's own screen; a
+ * prompt declined, or no setup program, is said in words.
+ */
+export async function installApolloWindows(deps: InstallDeps): Promise<void> {
+  if (!deps.dir) throw new Error("installing apollo needs a folder to download its setup to");
+  const dir = join(deps.dir, "apollo-setup");
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  try {
+    const lines: string[] = [];
+    const onLine = (line: string) => {
+      const t = line.trim();
+      if (!t) return;
+      lines.push(t);
+      deps.onLine?.(t);
+    };
+    const got = await deps.exec(["winget", "download", "-e", "--id", "ClassicOldSong.Apollo", "--accept-package-agreements", "--accept-source-agreements", "--download-directory", dir], { onLine });
+    if (got.code !== 0) throw new Error(`winget exited ${got.code}: ${lines.slice(-3).join(" | ") || got.stderr.trim().slice(-200) || "no words"}`);
+    const setup = readdirSync(dir).find((n) => n.toLowerCase().endsWith(".exe"));
+    if (!setup) throw new Error("winget downloaded no setup program for apollo");
+    deps.onLine?.("waiting for an administrator to approve Apollo's setup on this computer's screen");
+    const ran = await deps.exec(["powershell", "-NoProfile", "-NonInteractive", "-Command", ELEVATED_SETUP], { env: { COPHYLA_SETUP: join(dir, setup) } });
+    if (ran.code === ERROR_CANCELLED) throw new Error("Windows asked for an administrator on this computer to install Apollo, and the prompt was declined");
+    if (ran.code !== 0) throw new Error(`Apollo's setup failed (exit ${ran.code})${ran.stdout.trim() ? `: ${ran.stdout.trim().slice(-200)}` : ""}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** Runs the package manager; throws with its last words when it fails or when there is nothing to run. */
 export async function install(what: HostKind | "moonlight", deps: InstallDeps): Promise<void> {
+  if (what === "apollo" && deps.os === "windows") return installApolloWindows(deps);
   const command = installCommand(what, deps.os);
   if (!command) throw new Error(`no package manager install for ${what} on ${deps.os}`);
   if (command[0] === "brew") {

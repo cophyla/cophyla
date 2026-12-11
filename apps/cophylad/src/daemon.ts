@@ -1106,6 +1106,14 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
       get ready() {
         return direct.ready;
       },
+      get choice() {
+        return direct.choice;
+      },
+      get reason() {
+        return direct.reason;
+      },
+      switchOn: () => direct.enable(),
+      whenReady: (ms) => direct.whenReady(ms),
       iceServers: () => direct.iceServers(),
       request: (method, params) => direct.request(method, params),
     },

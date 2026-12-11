@@ -57,7 +57,12 @@ function signedInHome(f: FakeServer): { home: string; toml: string } {
   return { home, toml: `[cloud]\nenabled = true\nurl = "${f.url}"\nallow_insecure = true\nreconnect_ms = 20\nreconnect_max_ms = 100\nhello_timeout_ms = 3000\n\n[direct]\nrestart_backoff_ms = 50\n\n` };
 }
 
-async function start(opts: { lan?: boolean } = {}) {
+/**
+ * `direct`: the secondary's direct connections, which its desktop's stream needs: switched on
+ * here (the default); never switched (`auto`), so sharing or the stream does it; or switched
+ * off by its owner (`off`).
+ */
+async function start(opts: { lan?: boolean; direct?: "auto" | "off" } = {}) {
   fake = new FakeServer();
   apollo = await startFakeApollo();
   apollo.acceptAny = true;
@@ -102,9 +107,12 @@ async function start(opts: { lan?: boolean } = {}) {
     },
   );
   await waitFor(() => secondary!.cloud.state().connected === true, 5000);
-  await secondary.direct.enable();
-  await waitFor(() => secondary!.direct.ready, 5000);
+  if (opts.direct === undefined) {
+    await secondary.direct.enable();
+    await waitFor(() => secondary!.direct.ready, 5000);
+  }
   await secondary.remote.ready();
+  if (opts.direct === "off") await secondary.direct.disable();
   await linked(secondary, 10_000);
   if (!opts.lan) expect(secondary.nodes.via()).toBe("relay");
   return { p: primary, s: secondary };
@@ -203,6 +211,32 @@ describe("a desktop with no route to it", () => {
     expect(besideWatched.stream).toContain("<style>.video-stream{cursor:none}</style></head>");
     await ui.request("remote.close", { stream: embedded.stream });
     await waitFor(() => !s.remote.state().viewers.some((v) => v.kind === "web"), 5000);
+  });
+
+  test("a desktop whose direct connections were never switched on: they come on, with sharing or for the stream, and Connect opens", async () => {
+    const { p, s } = await start({ direct: "auto" });
+    const ui: TestClient = await client(p.d, "laptop app");
+    closers.push(() => ui.close());
+    const opening = ui.request<{ url: string; stream: string }>("remote.open", { node: s.identity.id });
+    await allowOn(s);
+    const opened = await opening;
+    expect(opened.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/remote\/\?t=[0-9a-f]{32}$/);
+    expect(s.direct.ready).toBe(true);
+    expect(s.store.meta.get("direct_enabled")).toBe("1");
+    await ui.request("remote.close", { stream: opened.stream });
+    await waitFor(() => !s.remote.state().viewers.some((v) => v.kind === "web"), 5000);
+  });
+
+  test("a desktop whose owner switched its direct connections off: Connect says so, and they stay off", async () => {
+    const { p, s } = await start({ direct: "off" });
+    const ui: TestClient = await client(p.d, "laptop app");
+    closers.push(() => ui.close());
+    const opening = ui.call("remote.open", { node: s.identity.id });
+    await allowOn(s);
+    const r = await opening;
+    expect("error" in r && r.error.message).toMatch(/direct connections are switched off on den, and a viewer on another network needs them: switch them on in its settings/);
+    expect(s.store.meta.get("direct_enabled")).toBe("0");
+    expect(s.direct.ready).toBe(false);
   });
 
   test("a browser on the primary's network: a page on the stream listener, the secondary's own page behind it through pipes, its cookie kept on the primary; closed by remote.close", async () => {

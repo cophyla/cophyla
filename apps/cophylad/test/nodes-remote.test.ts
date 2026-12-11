@@ -245,4 +245,28 @@ describe("remote desktop across nodes", () => {
     expect("error" in r && r.error.message).toMatch(/joined as hands/);
     expect(secondary.store.meta.get("remote_enabled")).toBeUndefined();
   }, 60_000);
+
+  test("a hands node its owner shares takes Retry from the primary, which brings its host up again and switches nothing", async () => {
+    const hostB = await startFakeApollo();
+    fakes.push(hostB);
+    const seamsP = remoteSeams();
+    const seamsS = remoteSeams();
+    primary = await startPrimary({ toml: remoteToml(false, seamsP), daemon: { remote: seamsFor(seamsP) } });
+    // shared by its owner, and its host down: unavailable
+    hostB.down = true;
+    secondary = await startSecondary(primary, { hands: true, gateRules: { "node:remote.enable": "allow", "node:remote.disable": "allow" }, toml: remoteToml(true, seamsS), daemon: { remote: seamsFor(seamsS, hostB) } });
+    await linked(secondary);
+    await secondary.remote.ready();
+    expect(secondary.remote.state().host.status).toBe("unavailable");
+    hostB.down = false;
+    const desk = await client(primary.d, "desk-a");
+    clients.push(desk);
+    const r = await desk.call("remote.enable", { node: secondary.identity.id });
+    expect("error" in r ? r.error.message : r.result).toEqual({});
+    await waitFor(() => secondary!.remote.state().host.status === "ready", 10_000);
+    // Stop sharing is still its owner's
+    const off = await desk.call("remote.disable", { node: secondary.identity.id });
+    expect("error" in off && off.error.message).toMatch(/joined as hands/);
+    expect(secondary.remote.enabled).toBe(true);
+  }, 60_000);
 });

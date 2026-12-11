@@ -443,7 +443,9 @@ export class NodeServer {
     if ((NODE_SERVED_USAGE as readonly string[]).includes(method)) return this.serveUsage(params);
     if ((NODE_SERVED_REMOTE as readonly string[]).includes(method)) {
       if (this.confined()) throw new RpcError("denied", "this node shares folders alone, not its desktop");
-      if ((method === "remote.enable" || method === "remote.disable") && this.deps.hands?.()) throw new RpcError("denied", "this node joined as hands: sharing its desktop is its owner's to switch");
+      // a hands node's owner switches its sharing; while it is on, Share from elsewhere is a Retry, which switches nothing
+      const retry = method === "remote.enable" && this.deps.remote?.enabled === true;
+      if ((method === "remote.enable" || method === "remote.disable") && this.deps.hands?.() && !retry) throw new RpcError("denied", "this node joined as hands: sharing its desktop is its owner's to switch, in Cophyla on this machine");
       if (method === "remote.door" && this.deps.hands?.()) throw new RpcError("denied", "this node joined as hands: its sign-in door is its owner's to switch, in Cophyla on this machine");
       return this.serveRemote(method as (typeof NODE_SERVED_REMOTE)[number], params);
     }

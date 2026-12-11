@@ -270,7 +270,7 @@ describe("remote desktop", () => {
     expect((await failure(c, "remote.pair", { node: d.identity.id, pin: "1234" })).code).toBe("unavailable");
   });
 
-  test("the host is installed through winget when missing and [remote] install is on", async () => {
+  test("the host is installed when missing and [remote] install is on: Apollo's setup, downloaded by winget and run as an administrator", async () => {
     const scratch = tempHome();
     const fake = await startFakeApollo();
     const seams = remoteSeams();
@@ -290,7 +290,8 @@ describe("remote desktop", () => {
           env: { ProgramFiles: join(scratch, "pf") },
           exec: async (command, o) => {
             const r = await seams.exec(command, o);
-            if (command[0] === "winget") {
+            // the setup, run elevated, installs Apollo where its installer puts it
+            if (command[0] === "powershell" && o.env?.["COPHYLA_SETUP"]) {
               installed = true;
               mkdirSync(join(scratch, "pf", "Apollo"), { recursive: true });
               fs.writeFileSync(join(scratch, "pf", "Apollo", "sunshine.exe"), "");
@@ -308,7 +309,8 @@ describe("remote desktop", () => {
     current = { d, fake, seams, scratch, brainLog: "" };
     await d.remote.ready();
     expect(installed).toBe(true);
-    expect(seams.commands[0]).toBe("winget install -e --id ClassicOldSong.Apollo --accept-package-agreements --accept-source-agreements");
+    expect(seams.commands[0]!.startsWith("winget download -e --id ClassicOldSong.Apollo ")).toBe(true);
+    expect(seams.commands[1]!.startsWith("powershell ")).toBe(true);
     expect(d.remote.state().host).toEqual({ kind: "apollo", status: "ready" });
   });
 

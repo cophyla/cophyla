@@ -1,9 +1,11 @@
 // The remote module's seams for the tests: a command runner that records every call and
 // answers as winget, `sc`, moonlight-qt's `list` and `quit`, and the reads of its saved
-// settings (`reg query`, `defaults read`) would; a spawner that records moonlight's `pair`,
-// `stream` and settings children and lets a test end them; a capture that returns a tiny
-// JPEG; the screen's size; and the fake web sidecar's command.
+// settings (`reg query`, `defaults read`) would; `winget download` puts a setup program in the
+// folder it is given, and the elevated PowerShell run of a setup answers `setupCode`; a spawner
+// that records moonlight's `pair`, `stream` and settings children and lets a test end them; a
+// capture that returns a tiny JPEG; the screen's size; and the fake web sidecar's command.
 
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DisplaySize } from "@cophyla/protocol";
 import type { Spawned, Spawner } from "../../src/remote/moonlight.ts";
@@ -42,8 +44,13 @@ export interface RemoteSeams {
   paired: Set<string>;
   /** The Windows service's state `sc query` reports. */
   service: "RUNNING" | "STOPPED" | "absent";
-  /** Whether `winget install` succeeds. */
+  /** Whether `winget install`, or `winget download`, succeeds. */
   installOk: boolean;
+  /** What the elevated run of a downloaded setup exits with: 0, or 1223 for a declined prompt. */
+  setupCode: number;
+  /** The setup program the elevated run was given (`COPHYLA_SETUP`), and what it does when it runs. */
+  setupRan?: string;
+  onSetup?: () => void;
   /** The moonlight binary the `command` seam names; the exec answers for it. */
   moonlight: string;
   /** What a `moonlight pair` spawn does on the host side: the test points it at the fake host's `expectPin`. */
@@ -57,6 +64,7 @@ export function remoteSeams(opts: { paired?: string[]; service?: RemoteSeams["se
     paired: new Set(opts.paired ?? []),
     service: opts.service ?? "RUNNING",
     installOk: opts.installOk ?? true,
+    setupCode: 0,
     moonlight: "C:\\fake\\Moonlight.exe",
     moonlightSaved: false,
     display: () => seams.screen,
@@ -66,6 +74,20 @@ export function remoteSeams(opts: { paired?: string[]; service?: RemoteSeams["se
       const say = (line: string) => execOpts.onLine?.(line);
       if ((file === "reg" && args[0] === "query") || (file === "defaults" && args[0] === "read")) {
         return seams.moonlightSaved ? { code: 0, stdout: "    width    REG_DWORD    0x780\n", stderr: "" } : { code: 1, stdout: "", stderr: "ERROR: The system was unable to find the specified registry key or value." };
+      }
+      if (file === "winget" && args[0] === "download") {
+        if (!seams.installOk) return { code: 1, stdout: "", stderr: "No package found matching input criteria." };
+        const dir = args[args.indexOf("--download-directory") + 1]!;
+        const setup = join(dir, "Apollo_0.4.6_X64_portable_en-US.exe");
+        writeFileSync(setup, "MZ");
+        say("Successfully verified installer hash");
+        say(`Installer downloaded: ${setup}`);
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (file === "powershell" && execOpts.env?.["COPHYLA_SETUP"]) {
+        seams.setupRan = execOpts.env["COPHYLA_SETUP"];
+        if (seams.setupCode === 0) seams.onSetup?.();
+        return { code: seams.setupCode, stdout: "", stderr: "" };
       }
       if (file === "winget" || file === "brew" || file === "flatpak") {
         say(`Found ${args[3] ?? args[2] ?? "package"}`);

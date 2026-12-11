@@ -5919,7 +5919,9 @@ export function selectRemote(state: ViewState, node: Node): RemoteCard | undefin
   const away = !(client?.kind === "ui" && client.node === node.id);
   // an app of the machine's own: its daemon serves it
   const door = selectDoor(node, remote, client?.node === node.id);
-  const note = remoteNote(remote.host, { paired: off ? viewers.length : 0, ...(away ? { at: node.name } : {}), ...(remote.door ? { door: remote.door } : {}) });
+  // a machine lent as hands, seen from another: its owner switches its sharing there, and it refuses the switch from here; Retry switches nothing and is taken
+  const lent = node.hands === true && client?.node !== node.id;
+  const note = remoteNote(remote.host, { paired: off ? viewers.length : 0, ...(away ? { at: node.name } : {}), ...(remote.door ? { door: remote.door } : {}), ...(lent ? { lent: true } : {}) });
   // at its sign-in screen only the desktop is reached: no switch, no pairing, the ways in kept
   const at = node.door;
   return {
@@ -5933,8 +5935,8 @@ export function selectRemote(state: ViewState, node: Node): RemoteCard | undefin
     settings: ready && elsewhere,
     pair: ready && !at,
     invite: ready && remote.host.kind === "apollo" && !at,
-    share: off && !at,
-    stop: !off && !at,
+    share: off && !at && !lent,
+    stop: !off && !at && !lent,
     retry: status === "unavailable" && !at,
     viewers: [...viewers].sort((a, b) => Number(b.connected === true) - Number(a.connected === true) || b.since - a.since),
     ...(at ? { atDoor: at } : {}),
@@ -5986,8 +5988,10 @@ export function desktopWords(remote: Pick<RemoteCard, "host" | "streaming"> & { 
  * anyway (a Windows service) can still connect to it; installing on a machine away from this
  * client, that the installer may wait on someone there.
  */
-export function remoteNote(host: RemoteHost, more: { paired?: number; at?: string; door?: DoorState }): string | undefined {
+export function remoteNote(host: RemoteHost, more: { paired?: number; at?: string; door?: DoorState; lent?: boolean }): string | undefined {
   const n = more.paired ?? 0;
+  // a machine lent as hands: its owner switches its sharing there; from here, only Retry
+  if (more.lent && host.status === "off") return n > 0 ? `its owner shares it, in Cophyla on that machine; ${n} paired device${n === 1 ? "" : "s"} can still connect until revoked` : "its owner shares it, in Cophyla on that machine";
   if (host.status === "off" && n > 0) return `${n} paired device${n === 1 ? "" : "s"} can still connect until revoked`;
   if (host.status === "installing" && more.at !== undefined) return `someone at ${more.at} may need to approve the installer`;
   // the door's service is installed as an administrator, the prompt on the machine's own screen
