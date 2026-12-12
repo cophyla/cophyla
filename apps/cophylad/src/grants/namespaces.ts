@@ -67,6 +67,12 @@ export const PINS_KV_NS = "pins";
 export const PINS_SETTINGS_NS = "pins.settings";
 
 /**
+ * The rail's sections (see `sections/`): the user's own headings in the apps' rail and the tabs
+ * put in them, one row. Replicated to the backups; never the brain's, never in the cloud backup.
+ */
+export const SECTIONS_KV_NS = "rail.sections";
+
+/**
  * Files between two people (see `peerfiles/`): what this side's agents offered another person's,
  * with where each is, and what this primary lets its machines read of other people's.
  */
@@ -126,6 +132,7 @@ export const RESERVED_KV_NS: readonly string[] = [
   LEADERS_KV_NS,
   PINS_KV_NS,
   PINS_SETTINGS_NS,
+  SECTIONS_KV_NS,
   PEER_FILES_NS,
   PEER_PULLS_NS,
   TALK_KV_NS,

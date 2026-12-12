@@ -51,6 +51,8 @@ export const ID_PREFIXES = {
   webTab: "wtb",
   /** A port of one of the user's machines, opened from another of their devices: the host's share, and the opener's forward of it. */
   portShare: "prt",
+  /** A section of the app's rail the user made, which holds the tabs they put in it and sections of its own. */
+  railSection: "sec",
 } as const;
 
 export type IdKind = keyof typeof ID_PREFIXES;
@@ -152,6 +154,7 @@ export const TrackedId = idSchema("tracked");
 export const NoteId = idSchema("note");
 export const WebTabId = idSchema("webTab");
 export const PortShareId = idSchema("portShare");
+export const RailSectionId = idSchema("railSection");
 
 export type NodeId = z.infer<typeof NodeId>;
 export type WorkspaceId = z.infer<typeof WorkspaceId>;
@@ -184,6 +187,7 @@ export type TrackedId = z.infer<typeof TrackedId>;
 export type NoteId = z.infer<typeof NoteId>;
 export type WebTabId = z.infer<typeof WebTabId>;
 export type PortShareId = z.infer<typeof PortShareId>;
+export type RailSectionId = z.infer<typeof RailSectionId>;
 
 /** Epoch milliseconds. Every time in every protocol is one of these. */
 export const Timestamp = z.number().int().nonnegative().describe("epoch milliseconds");

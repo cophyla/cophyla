@@ -74,7 +74,7 @@ import { spelledPath } from "./spaced.ts";
 import type { Names, Spelled } from "./spaced.ts";
 import type { DoorStream } from "./model.ts";
 import type { AccountState, Action, BrowserEnd, ChatDraw, DirectState, UpdateState, GrantEnd, HostReady, LastPlace, ViewerDock, LoginOffer, PairingOffer, PathInText, PhonePreset, RemoteInvite, TerminalOutput, ViewerSource, ViewState, VoiceNext, VoicePartial, VoiceSetup } from "./model.ts";
-import { activePane, chatTerminal, dialogSession, draftOf, explorerSession, fitField, RAIL_SPLIT, railSplit, refreshAskForm, render, renderDockAsks, tickAgentClocks } from "./render.ts";
+import { activePane, chatTerminal, dialogSession, draftOf, explorerSession, fitField, RAIL_SPLIT, railSplit, railTree, refreshAskForm, render, renderDockAsks, tickAgentClocks } from "./render.ts";
 import type { FolderBrowse, RenderOptions, Roots, SendPanel, TerminalMenu, UiState } from "./render.ts";
 import { DroppedPaths, linkText, webView2 } from "./dropped.ts";
 import { ContextView } from "./contextview.ts";
@@ -98,6 +98,7 @@ import { TeamControl } from "./teamctl.ts";
 import { newTeamUi } from "./teamview.ts";
 import { LeadControl } from "./leadctl.ts";
 import { PinControl } from "./pinctl.ts";
+import { SectionControl } from "./sectionctl.ts";
 import { HeadControl } from "./headctl.ts";
 import { closedPin } from "./pinmodel.ts";
 import { TalkControl } from "./talkctl.ts";
@@ -224,6 +225,23 @@ const pins = new PinControl({
   },
   fail: (what, e) => fail(what, e),
 });
+const sections = new SectionControl({
+  rpc,
+  state,
+  ui,
+  dispatch: (action) => dispatch(action),
+  draw: () => draw(),
+  tree: () => {
+    const t = railTree(state, ui);
+    return { groups: t.groups, chats: t.chats.placed };
+  },
+  savePrefs: (key, value) => {
+    prefs = { ...prefs, [key]: value };
+    void rpc.request("host.savePrefs", { prefs }).catch(() => {});
+  },
+  fail: (what, e) => fail(what, e),
+});
+sections.listen();
 const head = new HeadControl({
   rpc,
   state,
@@ -528,6 +546,7 @@ rpc.onNotification((n) => {
         ui.chatScale = chatScaleFrom(prefs["chatScale"]);
         track.restore(prefs);
         pins.restore(prefs["pinsShow"]);
+        sections.restore(prefs["railFolded"]);
       }
       dispatch({ type: "host.ready", params: ready });
       return;
@@ -588,6 +607,7 @@ rpc.onNotification((n) => {
         team.connected();
         lead.connected();
         pins.connected();
+        sections.connected();
         talks.connected();
         track.connected();
         notes.connected();
@@ -648,6 +668,7 @@ rpc.onNotification((n) => {
         team.again();
         lead.again();
         pins.again();
+        sections.again();
         talks.again();
         track.again();
         notes.again();
@@ -802,6 +823,9 @@ rpc.onNotification((n) => {
     case "pin.state":
     case "pins.state":
       pins.notification(n.method, n.params);
+      return;
+    case "section.state":
+      sections.notification(n.method, n.params);
       return;
     case "talk.state":
     case "talk.said":
@@ -4353,6 +4377,8 @@ document.addEventListener("paste", (ev) => {
 });
 
 document.addEventListener("dragover", (ev) => {
+  // a tab or a section's heading dragged within the rail's list
+  if (sections.dragover(ev)) return;
   if (groupDrop(ev, false) || chatUploadDrop(ev, false)) return;
   const kind = dragKind(ev.dataTransfer);
   if (!kind) return;
@@ -4386,6 +4412,10 @@ function markDrop(el: HTMLElement | undefined): void {
 }
 
 document.addEventListener("drop", (ev) => {
+  if (sections.drop(ev)) {
+    markDrop(undefined);
+    return;
+  }
   markDrop(undefined);
   if (groupDrop(ev, true) || chatUploadDrop(ev, true)) return;
   const kind = dragKind(ev.dataTransfer);
@@ -4584,11 +4614,12 @@ document.addEventListener("click", (ev) => {
   team.outside(ev.target as Element | null);
   lead.outside(ev.target as Element | null);
   pins.outside(ev.target as Element | null);
+  sections.outside(ev.target as Element | null);
   head.outside(ev.target as Element | null);
   const target = (ev.target as HTMLElement | null)?.closest<HTMLElement>("[data-action]");
   if (!target || (target as HTMLButtonElement).disabled) return;
   // Group chats' and teammates' own, and the share form's folder picker; then Lead and its list; then a session's ⚙ menu; then a Messages pane's.
-  if (team.click(target) || lead.click(target) || pins.click(target) || head.click(target) || talks.click(target) || track.click(target) || notes.click(target) || listen.click(target) || ports.click(target)) return;
+  if (team.click(target) || lead.click(target) || pins.click(target) || sections.click(target) || head.click(target) || talks.click(target) || track.click(target) || notes.click(target) || listen.click(target) || ports.click(target)) return;
   if (chatFilesClick(target)) return;
   switch (target.dataset["action"]) {
     case "window-latest":
@@ -4879,6 +4910,7 @@ document.addEventListener("click", (ev) => {
       if (group === undefined) return;
       if (ui.folded.has(group)) ui.folded.delete(group);
       else ui.folded.add(group);
+      sections.folded(group);
       draw();
       return;
     }
@@ -5452,6 +5484,9 @@ document.addEventListener("keydown", (ev) => {
     ev.preventDefault();
   } else if (lead.escape()) {
     // Lead's list, the focus back on its Lead
+    ev.preventDefault();
+  } else if (sections.escape()) {
+    // the rail's menu of a tab or a heading, or a section's name being typed
     ev.preventDefault();
   } else if (pins.dismiss()) {
     // Pin's menu

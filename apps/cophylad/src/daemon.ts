@@ -125,6 +125,8 @@ import { leaderMethods } from "./leaders/methods.ts";
 import { Reports } from "./leaders/reports.ts";
 import { Pins } from "./pins/index.ts";
 import { pinMethods } from "./pins/methods.ts";
+import { Sections } from "./sections/index.ts";
+import { sectionMethods } from "./sections/methods.ts";
 import { SelfLogin } from "./teammates/login.ts";
 import { Teammates } from "./teammates/index.ts";
 import { teammateMethods } from "./teammates/methods.ts";
@@ -366,6 +368,8 @@ export interface Daemon {
   leaders: Leaders;
   /** The pinned agents: kept for the long term, closed once idle where the user says, turned back on by a message. */
   pins: Pins;
+  /** The rail's sections: the user's own headings in the apps' rail, and the tabs in them. */
+  sections: Sections;
   tracker: Tracker;
   /** The notes agents leave the user (`notify_user`). */
   notes: Notes;
@@ -1771,6 +1775,8 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
   });
   pinsRef = pinsLive;
   pinsLive.start();
+  // The rail's sections the user makes in the apps, kept by the primary for every app alike.
+  const sectionsLive = new Sections({ store, bus, log: log.child("sections") });
   // What a session a leader messaged does next, told to the leader as the listeners hear an idle.
   const reportsLive = new Reports({
     bus,
@@ -2192,6 +2198,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     ...groupMethods({ groups: () => (routesHere() ? groupsLive : undefined), focus: () => (routesHere() ? focusLive : undefined) }),
     ...leaderMethods({ leaders: () => (routesHere() ? leadersLive : undefined) }),
     ...pinMethods({ pins: () => (routesHere() ? pinsLive : undefined) }),
+    ...sectionMethods({ sections: () => (routesHere() ? sectionsLive : undefined) }),
     ...talkMethods({ talk: () => talkHere() }),
     ...teammateMethods({ teammates: () => (routesHere() ? teammatesLive : undefined) }),
     ...teamMethods({ teams: () => (routesHere() ? teamsRun : undefined) }),
@@ -2587,6 +2594,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     groups: groupsLive,
     leaders: leadersLive,
     pins: pinsLive,
+    sections: sectionsLive,
     tracker: trackerLive,
     notes: notesLive,
     webTabs,

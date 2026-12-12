@@ -385,6 +385,12 @@ export const requestFilters = {
   "pin.remove": { names: "global" },
   "pins.get": { names: "global" },
   "pins.set": { names: "global" },
+  // the rail's sections name tabs of every machine's: the whole account's
+  "section.list": { names: "global" },
+  "section.create": { names: "global" },
+  "section.update": { names: "global" },
+  "section.remove": { names: "global" },
+  "section.place": { names: "global" },
   // a teammate lets another user's agents into the folders shared: the whole account's
   "teammate.list": { names: "global" },
   "teammate.invite": { names: "global" },
@@ -485,6 +491,7 @@ export const notificationFilters = {
   "lead.state": "global",
   "pin.state": "global",
   "pins.state": "global",
+  "section.state": "global",
   "teammate.state": "global",
   "teams.state": "global",
   "teams.offer": "global",

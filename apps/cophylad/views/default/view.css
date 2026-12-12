@@ -14024,3 +14024,233 @@ button:disabled {
   }
 }
 
+
+/* --- the rail's sections (sectionview.ts) --------------------------------------------------------
+   A section the user made stands among the folders' headings, named in the ink a tab's name has
+   where a folder's is muted, with a mark of two stacked cards before it and ⋮ at its right, shown
+   while the pointer is over the heading or it has the focus (always on a touch screen). Its tabs
+   are under it as a folder's are. Its name is typed in a field in the heading's place. */
+.section-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding-right: 4px;
+}
+
+.section-head > .section-name {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.section-name > svg {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: var(--cophyla-ink);
+}
+
+.section-title {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.section-more {
+  display: flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--muted);
+  opacity: 0;
+}
+
+.section-more .dots-mark {
+  width: 3px;
+  height: 3px;
+  box-shadow: 0 -4.5px currentColor, 0 4.5px currentColor;
+}
+
+.section-head:hover > .section-more,
+.section-head:focus-within > .section-more,
+.section-more[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.section-more:hover,
+.section-more[aria-expanded="true"] {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+@media (hover: none) {
+  .section-more {
+    opacity: 0.7;
+  }
+}
+
+.section-rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 0 2px 6px;
+  padding: 2px 6px;
+  border: 1px solid var(--cophyla);
+  border-radius: 3px;
+  background: var(--well);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+}
+
+.section-rename:focus {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--cophyla-wash);
+}
+
+/* An empty section says how a tab comes into it. */
+.section-empty {
+  margin: 2px 10px 0 27px;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+/* Grouped by folder, its folders step in as a folder's workspaces do, under the line from its heading. */
+.section-group > .tab-subgroups {
+  margin-top: 4px;
+}
+
+/* A drag: the tab or heading lifted dims, and where it would land is outlined in the brand's colour. */
+.tab-sessions [data-dragging="1"] {
+  opacity: 0.45;
+}
+
+.tab-sessions [data-drop-target="1"] {
+  border-radius: 5px;
+  outline: 1px dashed var(--cophyla-ink);
+  outline-offset: 1px;
+  background: var(--cophyla-wash);
+}
+
+/* The menu of a tab or a heading: the ⋮ menu's look, fixed where it was asked for (sectionview.ts
+   keeps it inside the frame), over the phone's sliding rail too. */
+.section-menu {
+  position: fixed;
+  top: 0;
+  right: auto;
+  left: 0;
+  z-index: 40;
+  width: max-content;
+  min-width: 200px;
+  max-width: min(320px, calc(100vw - 8px));
+}
+
+.section-menu-items {
+  display: flex;
+  flex-direction: column;
+}
+
+.section-menu .rail-menu-item[data-checked="true"]::after {
+  content: "✓";
+  float: right;
+  margin-left: 12px;
+  color: var(--cophyla-ink);
+}
+
+.section-menu .section-danger:not(:disabled) {
+  color: var(--rust);
+}
+
+.section-confirm {
+  padding: 6px 8px 4px;
+}
+
+.section-confirm-words {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.section-confirm-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.section-confirm-buttons > button {
+  padding: 4px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+.section-confirm-buttons > .section-confirm-yes {
+  border-color: var(--rust-fill);
+  background: var(--rust-fill);
+  color: #fff;
+}
+
+.section-move-head {
+  padding: 0 4px 4px 0;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 4px;
+}
+
+.section-places {
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, 60vh);
+  overflow: auto;
+}
+
+/* A place of Move to: a section stepped in by how deep it stands, with its mark. */
+.section-place {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: calc(10px + var(--depth, 0) * 14px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.section-place > svg {
+  flex: 0 0 auto;
+  width: 12px;
+  height: 12px;
+  color: var(--cophyla-ink);
+}
+
+.section-place[data-kind="out"],
+.section-place[data-kind="new"] {
+  color: var(--muted);
+}
+
+.section-place[data-kind="new"] {
+  margin-top: 4px;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 3px 3px;
+}
+
+@media (max-width: 640px) {
+  .section-more {
+    flex-basis: 32px;
+    height: 28px;
+  }
+
+  .section-rename {
+    font-size: 16px;
+  }
+}

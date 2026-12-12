@@ -81,6 +81,9 @@ import type { WorkingAgent } from "./model.ts";
 import type { HeadConnect } from "./model.ts";
 import { selectUpdateNote, waitingWords } from "./model.ts";
 import { placeGroupChats } from "./model.ts";
+import { sectionOfItem } from "./sectionmodel.ts";
+import type { SectionMenu, SectionRename } from "./sectionmodel.ts";
+import { createNewSectionItem, renderNewSectionItem, renderSectionMenu, sectionIcon, sectionsWritable } from "./sectionview.ts";
 import type { Group } from "@cophyla/protocol";
 import { createConnectConnected, createConnectTeam, createGroupsHeading, createMenuItems, createSessionFocus, groupStream, renderGroupChats, renderGroupPane, renderGroupsHeading, renderMenuItems, renderTeamOverlay, updateConnectConnected, updateConnectTeam, updateSessionFocus, updateTabFocus } from "./teamview.ts";
 import { createTeamsSection, createWaiting, renderTeamsSection, renderWaiting } from "./teamsview.ts";
@@ -145,6 +148,10 @@ export interface UiState {
   lead?: LeadPop;
   /** The pinned agent whose Pin menu is open (pinview.ts). */
   pinMenu?: string;
+  /** The rail's menu of a tab, a section's heading or a folder's, where it was asked for (sectionview.ts). */
+  sectionMenu?: SectionMenu;
+  /** A section being named, its field in its heading's place. */
+  sectionRename?: SectionRename;
   /** The session a pin request is on its way for: its controls wait. */
   pinBusy?: string;
   /** Why the last pin request about a session, or its Turn on, failed. */
@@ -182,7 +189,7 @@ export interface UiState {
   chatScale: number;
   /** The font they are sized at, in percent of the default: − and + step it, and drive them. */
   scale: number;
-  /** The rail's folder groups the user folded away, by group key, and Terminals (`TERMINALS_GROUP`). */
+  /** The rail's folder groups and sections the user folded away, by group key, and Terminals (`TERMINALS_GROUP`). A section's is kept for the device. */
   folded: Set<string>;
   /** What the rail's lower half shows while an agent's tab is selected: its folder's files (the default) or the status cards. The same for every agent. */
   railTab: RailTab;
@@ -840,16 +847,89 @@ function updateGroup(node: HTMLElement, group: SessionGroup, state: ViewState, u
   name.title = group.path;
   setData(name, "group", group.key);
   name.setAttribute("aria-expanded", folded ? "false" : "true");
+  // Its folder, for a section dropped on it or made under its heading.
+  setData(node, "node", group.node ?? "");
+  setData(node, "path", group.path);
+  updateGroupParts(node, group, folded, state, ui, chats);
+}
+
+/** A heading's tabs, its group chats and the groups inside it, a folder's or a section's alike. */
+function updateGroupParts(node: HTMLElement, group: SessionGroup, folded: boolean, state: ViewState, ui: UiState, chats: Map<string, Group[]>): void {
   const list = node.querySelector<HTMLElement>(":scope > .tab-group-list:not(.tab-group-waiting)")!;
-  setHidden(list, folded);
+  setHidden(list, folded || (group.section !== undefined && group.sessions.length === 0));
   reconcile(list, group.sessions, (c) => c.session.id, createTab, (tab, c) => updateTab(tab, c, state, ui));
   const waiting = node.querySelector<HTMLElement>(":scope > .tab-group-waiting")!;
   setHidden(waiting, folded || group.terminals.length === 0);
-  reconcile(waiting, group.terminals, (t) => t.id, createTermTab, (tab, t) => updateTermTab(tab, t, state, ui, false, true));
+  // A section holds bare terminals too: their tabs say what Terminals' would.
+  reconcile(waiting, group.terminals, (t) => t.id, createTermTab, (tab, t) => updateTermTab(tab, t, state, ui, true, waitingAgent(state, t)));
   renderGroupChats(node.querySelector<HTMLElement>(":scope > .tab-group-chats")!, chats.get(group.key) ?? [], folded, ui);
   const inner = node.querySelector<HTMLElement>(":scope > .tab-subgroups")!;
   setHidden(inner, folded || group.groups.length === 0);
-  reconcile(inner, group.groups, (g) => g.key, createGroup, (n, g) => updateGroup(n, g, state, ui, chats));
+  reconcile(inner, group.groups, (g) => g.key, createRailGroup, (n, g) => updateRailGroup(n, g, state, ui, chats));
+}
+
+/** A heading of the rail's list, a folder's or a section's. */
+function createRailGroup(g: SessionGroup): HTMLElement {
+  return g.section !== undefined ? createSectionGroup() : createGroup();
+}
+
+function updateRailGroup(node: HTMLElement, g: SessionGroup, state: ViewState, ui: UiState, chats: Map<string, Group[]>): void {
+  if (g.section !== undefined) updateSectionGroup(node, g, state, ui, chats);
+  else updateGroup(node, g, state, ui, chats);
+}
+
+/**
+ * A section the user made: its heading, which folds it as a folder's does and is dragged to move
+ * it, with its mark and ⋮ (its menu), or the field its name is typed in; then the tabs in it, its
+ * group chats, a line while it is empty, and the sections and folders inside it.
+ */
+function createSectionGroup(): HTMLElement {
+  const group = el("div", "tab-group section-group");
+  const head = el("div", "section-head");
+  const name = actionButton("tab-group-name section-name", "", "group-fold");
+  name.append(sectionIcon(), el("span", "section-title"));
+  const field = el("input", "section-rename");
+  field.type = "text";
+  field.maxLength = 80;
+  field.spellcheck = false;
+  field.autocomplete = "off";
+  field.setAttribute("aria-label", "The section's name");
+  field.hidden = true;
+  const more = actionButton("section-more", "", "section-menu");
+  more.append(el("span", "dots-mark"));
+  more.setAttribute("aria-haspopup", "menu");
+  head.append(name, field, more);
+  const empty = el("p", "section-empty", "Empty: drag a tab here, or move one in from its menu.");
+  group.append(head, el("div", "tab-group-list"), el("div", "tab-group-list tab-group-waiting"), el("div", "tab-group-chats"), empty, el("div", "tab-subgroups"));
+  return group;
+}
+
+function updateSectionGroup(node: HTMLElement, group: SessionGroup, state: ViewState, ui: UiState, chats: Map<string, Group[]>): void {
+  const id = group.section!;
+  const s = state.sections.get(id);
+  setData(node, "section", id);
+  setData(node, "byFolder", String(s?.byFolder === true));
+  const head = node.querySelector<HTMLElement>(":scope > .section-head")!;
+  const name = head.querySelector<HTMLButtonElement>(":scope > .section-name")!;
+  const folded = ui.folded.has(group.key);
+  setText(name.querySelector(".section-title")!, groupHeading(group.name, group.count, folded));
+  setData(name, "group", group.key);
+  setData(name, "section", id);
+  name.setAttribute("aria-expanded", folded ? "false" : "true");
+  name.title = `${group.name}: a section of yours${s?.byFolder ? ", grouped by folder" : ""}. Click to fold it; drag it to move it`;
+  const renaming = ui.sectionRename?.id === id;
+  setHidden(name, renaming);
+  const field = head.querySelector<HTMLInputElement>(":scope > .section-rename")!;
+  setHidden(field, !renaming);
+  if (renaming && document.activeElement !== field && field.value !== ui.sectionRename!.draft) field.value = ui.sectionRename!.draft;
+  const more = head.querySelector<HTMLButtonElement>(":scope > .section-more")!;
+  setData(more, "section", id);
+  more.setAttribute("aria-label", `${group.name}: its menu`);
+  more.title = "Rename, group by folder, move or delete it";
+  more.setAttribute("aria-expanded", ui.sectionMenu?.target.kind === "section" && ui.sectionMenu.target.id === id ? "true" : "false");
+  setHidden(more, !sectionsWritable(state) || renaming);
+  setHidden(node.querySelector<HTMLElement>(":scope > .section-empty")!, folded || group.count > 0 || group.groups.length > 0);
+  updateGroupParts(node, group, folded, state, ui, chats);
 }
 
 function createTermTab(): HTMLElement {
@@ -2091,6 +2171,20 @@ function renderPairing(root: HTMLElement, state: ViewState): void {
   setText(panel.querySelector(".pair-left")!, words.expired ? "that code has run out" : `good for ${words.left}`);
 }
 
+/**
+ * The rail's list as it is laid out: its tree of folders and sections, an agent CLI waiting for
+ * its first prompt standing with the sessions in its folder; where each group chat stands (under
+ * the folder its home names, or the section the user put it in; a team's own chat, and a team's
+ * group no folder here holds, under the team; else under Groups); and the bare terminals, which
+ * stand under Terminals unless they are in a section.
+ */
+export function railTree(state: ViewState, ui: Pick<UiState, "selected" | "terminal">): { groups: SessionGroup[]; chats: ReturnType<typeof placeGroupChats>; bare: Terminal[] } {
+  const canTerminal = state.scopes.includes("terminal");
+  const bare = canTerminal ? selectTerminalTabs(state, ui.terminal).filter((t) => !waitingAgent(state, t)) : [];
+  const groups = selectGroups(state, canTerminal ? selectWaitingAgents(state) : [], ui.selected, bare);
+  return { groups, chats: placeGroupChats(state, groups), bare };
+}
+
 function renderTabs(root: HTMLElement, state: ViewState, ui: UiState): void {
   let chat = root.querySelector<HTMLButtonElement>(".tab.chat");
   if (!chat) {
@@ -2122,7 +2216,7 @@ function renderTabs(root: HTMLElement, state: ViewState, ui: UiState): void {
     const restart = actionButton("rail-menu-item chat-restart", "Restart chat agent", "chat-restart");
     restart.setAttribute("role", "menuitem");
     restart.title = "End the agent session the chat runs in and start it again, with the conversation it had";
-    moreMenu.append(...createMenuItems(), change, settings, restart, el("p", "rail-menu-note"));
+    moreMenu.append(createNewSectionItem(), ...createMenuItems(), change, settings, restart, el("p", "rail-menu-note"));
     // After the speaker, New terminal: + starts a shell at once where its title says, ⌄ opens the menu of places.
     const newTerminal = el("div", "new-terminal");
     newTerminal.setAttribute("role", "group");
@@ -2224,17 +2318,19 @@ function renderTabs(root: HTMLElement, state: ViewState, ui: UiState): void {
   setHidden(chat.querySelector<HTMLElement>(".pulse")!, state.streaming.size === 0 && state.progress === undefined && !voiceBusy(state));
 
   const canTerminal = state.scopes.includes("terminal");
-  // An agent CLI waiting for its first prompt stands with the sessions in its folder.
   updateRailShow(root.querySelector<HTMLElement>(".rail-show")!, state);
-  const groups = selectGroups(state, canTerminal ? selectWaitingAgents(state) : [], ui.selected);
-  // A group chat stands under the folder its home names; a team's own chat, and a team's group no
-  // folder here holds, under the team; else under Groups.
-  const chats = placeGroupChats(state, groups);
-  reconcile(root.querySelector<HTMLElement>(".tab-groups")!, groups, (g) => g.key, createGroup, (node, g) => updateGroup(node, g, state, ui, chats.placed));
+  const { groups, chats, bare } = railTree(state, ui);
+  reconcile(root.querySelector<HTMLElement>(".tab-groups")!, groups, (g) => g.key, createRailGroup, (node, g) => updateRailGroup(node, g, state, ui, chats.placed));
   setHidden(root.querySelector<HTMLElement>(".tabs-empty")!, groups.length > 0 || chats.loose.length > 0);
   renderTeamsSection(root.querySelector<HTMLElement>(".teams-group")!, state, ui, chats.byTeam);
   renderGroupsHeading(root.querySelector<HTMLElement>(".groups-group")!, chats.loose, ui, groupHeading);
-  renderTerminals(root.querySelector<HTMLElement>(".terminals-group")!, canTerminal ? selectTerminalTabs(state, ui.terminal).filter((t) => !waitingAgent(state, t)) : [], state, ui);
+  // A bare terminal put in a section stands there, not under Terminals.
+  renderTerminals(root.querySelector<HTMLElement>(".terminals-group")!, bare.filter((t) => sectionOfItem(state, { kind: "terminal", id: t.id }) === undefined), state, ui);
+  // The tabs and the sections' headings are dragged into a section, where the view may change them.
+  const drags = sectionsWritable(state);
+  for (const tab of Array.from(root.querySelectorAll<HTMLElement>(".tab-sessions .tab[data-session], .tab-sessions .tab[data-terminal], .tab-sessions .group-tab[data-chat], .tab-sessions .section-name"))) {
+    if (tab.draggable !== drags) tab.draggable = drags;
+  }
   renderTransfers(root.querySelector<HTMLElement>(".transfers-group")!, canTerminal ? selectTransfers(state) : [], state, ui);
   renderNewTerminal(root, state, ui, canTerminal);
 
@@ -3091,6 +3187,7 @@ function renderRailMenu(root: HTMLElement, state: ViewState, ui: UiState): void 
   setHidden(menu, !ui.railMenu);
   for (const item of menu.querySelectorAll<HTMLButtonElement>(".rail-menu-item")) item.disabled = !state.connected;
   renderMenuItems(menu, state);
+  renderNewSectionItem(menu, state);
   const restart = menu.querySelector<HTMLButtonElement>(".chat-restart")!;
   // Only where the node runs the chat in a session and this view may start it again.
   setHidden(restart, !canRestartChat(state));
@@ -5050,6 +5147,7 @@ export function render(roots: Roots, state: ViewState, ui: UiState, opts: Render
   }
   updateNotesPanel(notesPanel, state, ui);
   renderFileMenu(roots.app, state, ui);
+  renderSectionMenu(roots.app, state, ui);
   setHidden(roots.chat, ui.selected !== undefined || ui.terminal !== undefined || ui.group !== undefined);
   renderChatHead(roots.chat, state, ui);
   setHidden(roots.terminal, ui.terminal === undefined);

@@ -275,6 +275,12 @@ export const actions = {
   "pin.remove": { risk: "write" },
   "pins.get": { risk: "read" },
   "pins.set": { risk: "write" },
+  // The rail's sections: how the user's apps lay out their tabs, nothing an agent does.
+  "section.list": { risk: "read" },
+  "section.create": { risk: "write" },
+  "section.update": { risk: "write" },
+  "section.remove": { risk: "write" },
+  "section.place": { risk: "write" },
   "agent.lead": { risk: "exec" },
   "agent.answer": { risk: "exec" },
   // Teammates: the app's requests; `teammate.send` an agent's message to a teammate's agent,

@@ -28,6 +28,7 @@ import {
   TrackedId,
   NoteId,
   WebTabId,
+  RailSectionId,
   TransferId,
   WorkspaceId,
 } from "./ids.ts";
@@ -619,6 +620,56 @@ export const PinsSettings = z.object({
   wakeOnPeople: z.boolean(),
 });
 export type PinsSettings = z.infer<typeof PinsSettings>;
+
+/** The most sections the user may make in the rail. */
+export const RAIL_SECTIONS_MAX = 200;
+/** How many sections deep one may stand inside others: a section at the top is at depth 1. */
+export const RAIL_SECTION_DEPTH_MAX = 8;
+/** The longest name a section takes. */
+export const RAIL_SECTION_NAME_MAX = 80;
+/** How many tabs the sections hold between them: past it, the ones put in a section longest ago go back to their folders. */
+export const RAIL_ITEMS_MAX = 2000;
+/** The most tabs one request moves. */
+export const RAIL_MOVE_MAX = 500;
+
+/** A tab of the rail, as a section holds it: an agent session, a group chat, or a terminal, by its id. */
+export const RailItem = z.object({
+  kind: z.enum(["session", "group", "terminal"]),
+  id: z.string().min(1).max(200),
+});
+export type RailItem = z.infer<typeof RailItem>;
+
+/** A folder on one of the user's machines, as the rail groups tabs by it. */
+export const RailFolder = z.object({ node: NodeId, path: z.string().min(1).max(4096) });
+export type RailFolder = z.infer<typeof RailFolder>;
+
+/**
+ * A section of the rail the user made: a named heading among the folders' (by name, as theirs
+ * are), holding the tabs the user put in it and sections of its own. It stands at the top of the
+ * rail, or inside `parent`; with `folder`, under that folder's heading there (where a session
+ * working in that folder would stand). With `byFolder`, the tabs in it are grouped by the folders
+ * they work in, as the rail's own are, and a section inside it may stand under one of those.
+ */
+export const RailSection = z.object({
+  id: RailSectionId,
+  name: z.string().min(1).max(RAIL_SECTION_NAME_MAX),
+  parent: RailSectionId.optional(),
+  folder: RailFolder.optional(),
+  byFolder: z.boolean().optional(),
+  createdAt: Timestamp,
+});
+export type RailSection = z.infer<typeof RailSection>;
+
+/** A tab the user put in a section, and when: one tab is in one section at most. */
+export const RailPlacement = RailItem.extend({ section: RailSectionId, at: Timestamp });
+export type RailPlacement = z.infer<typeof RailPlacement>;
+
+/**
+ * The rail's sections, every one, and the tabs in them. The primary keeps them, for every app
+ * of the user's alike; a tab in none stands under its folder, as it always did.
+ */
+export const RailLayout = z.object({ sections: z.array(RailSection), items: z.array(RailPlacement) });
+export type RailLayout = z.infer<typeof RailLayout>;
 
 /**
  * One of the user's machines as `list_agents` names it for `send_file`: whether it is

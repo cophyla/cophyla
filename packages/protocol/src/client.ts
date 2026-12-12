@@ -30,6 +30,12 @@ import {
   PinsSettings,
   PIN_IDLE_MAX_MINUTES,
   PIN_IDLE_MIN_MINUTES,
+  RailFolder,
+  RailItem,
+  RailLayout,
+  RailSection,
+  RAIL_MOVE_MAX,
+  RAIL_SECTION_NAME_MAX,
   GroupMemberKey,
   GroupNotify,
   GroupPost,
@@ -90,7 +96,7 @@ import {
   Workspace,
 } from "./entities.ts";
 import { DialogKey, DialogView } from "./entities.ts";
-import { AskId, ClientId, ConnectionId, ControllerId, GrantRef, GroupFileId, GroupId, GroupPostId, ListenerId, MessageId, NodeId, PortShareId, ProfileId, SessionId, TaskId, TeammateConnectionId, TeammateId, TeamId, TeamInviteId, ThreadId, Timestamp, TrackedId, NoteId, WebTabId, TransferId, UploadId, WorkspaceId } from "./ids.ts";
+import { AskId, ClientId, ConnectionId, ControllerId, GrantRef, GroupFileId, GroupId, GroupPostId, ListenerId, MessageId, NodeId, PortShareId, ProfileId, RailSectionId, SessionId, TaskId, TeammateConnectionId, TeammateId, TeamId, TeamInviteId, ThreadId, Timestamp, TrackedId, NoteId, WebTabId, TransferId, UploadId, WorkspaceId } from "./ids.ts";
 import { FILE_PIECE_BASE64, GroupPhotoRef, PeerSource, PhotoPiece } from "./peer-files.ts";
 import { CLOSED_MAX, GIT_LOG_MAX, GitState, LlmMessage, SendResult, TaskCreate, TaskFilter, TaskPatch, TimeRange, TurnProgress } from "./capability.ts";
 import { Secret } from "./invite.ts";
@@ -1627,6 +1633,44 @@ export const clientRequests = {
     }),
     result: PinsSettings,
   },
+  /** The rail's sections the user made, and the tabs in each. */
+  "section.list": { params: Empty, result: RailLayout },
+  /**
+   * Makes a section: at the top of the rail, or inside `parent`; under `folder`'s heading there;
+   * its tabs grouped by folder with `byFolder`. The `items` named are moved into it.
+   */
+  "section.create": {
+    params: z.object({
+      name: z.string().min(1).max(RAIL_SECTION_NAME_MAX),
+      parent: RailSectionId.optional(),
+      folder: RailFolder.optional(),
+      byFolder: z.boolean().optional(),
+      items: z.array(RailItem).max(RAIL_MOVE_MAX).optional(),
+    }),
+    result: z.object({ section: RailSection }),
+  },
+  /**
+   * Renames a section, moves it (`parent` and `folder`, `null` for none: the top of the rail, and
+   * no folder's heading), or groups its tabs by folder or not. A section never goes inside itself
+   * or one of its own (`invalid`).
+   */
+  "section.update": {
+    params: z.object({
+      id: RailSectionId,
+      name: z.string().min(1).max(RAIL_SECTION_NAME_MAX).optional(),
+      parent: RailSectionId.nullable().optional(),
+      folder: RailFolder.nullable().optional(),
+      byFolder: z.boolean().optional(),
+    }),
+    result: z.object({ section: RailSection }),
+  },
+  /**
+   * Deletes a section, and nothing in it: its tabs and its sections go where it stood, into the
+   * section around it, or back to their folders at the top.
+   */
+  "section.remove": { params: z.object({ id: RailSectionId }), result: Empty },
+  /** Moves tabs into a section, out of whichever held them; `null` puts them back under their folders. */
+  "section.place": { params: z.object({ items: z.array(RailItem).min(1).max(RAIL_MOVE_MAX), section: RailSectionId.nullable() }), result: Empty },
   /** This user's teammates, pending and active. */
   "teammate.list": { params: Empty, result: z.object({ teammates: z.array(Teammate) }) },
   /**
@@ -2074,6 +2118,8 @@ export const clientNotifications = {
   "pin.state": z.object({ pins: z.array(Pin) }),
   /** The pinned agents' settings, whenever they change. */
   "pins.state": PinsSettings,
+  /** The rail's sections and the tabs in them, every one, whenever one is made, changes or goes. */
+  "section.state": RailLayout,
   /** A teammate's row when it is made, used, changes or ends (`state: ended`, the last word about it). */
   "teammate.state": Teammate,
   /** A team's row when it is made, changes, or this side's user is no longer in it (`gone`, the last word about it). */

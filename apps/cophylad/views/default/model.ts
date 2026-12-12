@@ -29,11 +29,12 @@
 // of their sessions as the user, each with the sessions it leads or all of them.
 // Types come from the protocol package; nothing else does, so the file runs in the frame as is.
 
-import type { Note, NotesState, Pin, PinsSettings, Tracked, TrackerState } from "@cophyla/protocol";
+import type { Note, NotesState, Pin, PinsSettings, RailLayout, RailSection, Tracked, TrackerState } from "@cophyla/protocol";
 import type { Focus, Group, GroupCandidate, GroupFile, GroupMember, GroupMemberRef, GroupNotify, GroupPhoto, GroupPost, GroupPostFrom, Leader, LeaderSpeaker, SessionStatus, SubagentRun, TalkMessage, TalkSummary, Team, TeamAgent, TeamClosedAgent, Teammate, TeammateConnection, TeammatePlace, TeammateShare, TeamOffer } from "@cophyla/protocol";
 import { applyNote, isNotifyCall } from "./notemodel.ts";
 import { applyPin, railLists } from "./pinmodel.ts";
 import type { PinsShow } from "./pinmodel.ts";
+import { applySection, itemKey, sectionKey } from "./sectionmodel.ts";
 import { isVoiceCall } from "./listenmodel.ts";
 import { applyTalk } from "./talkmodel.ts";
 import { applyTrack } from "./trackmodel.ts";
@@ -349,6 +350,12 @@ export interface ViewState {
   pinsShow: PinsShow;
   /** The closed agents being turned back on from here, until they are up or it failed. */
   pinWaking: Set<string>;
+  /** The rail's sections the user made, by id, from `section.list` and `section.state`. */
+  sections: Map<string, RailSection>;
+  /** The section each tab is in, by `kind:id` (`itemKey`): a tab in none stands under its folder. */
+  sectionOf: Map<string, string>;
+  /** The node keeps sections: `section.list` answered. Refused by an older node or app, or not asked yet, no section control shows. */
+  sectionsOn?: boolean;
   /** This user's teammates, pending and active, from `teammate.list` and `teammate.state`. */
   teammates: Map<string, Teammate>;
   /** A teammate's code just made, while its panel shows. */
@@ -519,6 +526,13 @@ export type Action =
   | { type: "pins.state"; params: PinsSettings }
   | { type: "pins.show"; show: PinsShow }
   | { type: "pin.waking"; session: string; on: boolean }
+  /** `section.list`'s answer; none when the node or the app refused it. */
+  | { type: "sections"; layout?: RailLayout }
+  | { type: "section.state"; params: RailLayout }
+  /** A section made or changed from here, as the node answered, before its `section.state` comes. */
+  | { type: "section.made"; section: RailSection }
+  /** Tabs moved from here, before the node's `section.state` says so. */
+  | { type: "section.placed"; items: { kind: "session" | "group" | "terminal"; id: string }[]; section: string | null }
   /** The leaders, every one, as one was made, changed or went. */
   | { type: "lead.state"; params: { leaders: Leader[] } }
   /** `lead.set`'s answer: a speaker's group as it stands now. */
@@ -636,6 +650,8 @@ export function initialState(): ViewState {
     restarting: new Set(),
     pinsShow: "all",
     pinWaking: new Set(),
+    sections: new Map(),
+    sectionOf: new Map(),
     teammates: new Map(),
     teams: new Map(),
     teamOffers: new Map(),
@@ -910,7 +926,7 @@ export function forwardParams(c: Pick<SessionCard, "events" | "window">, page: n
 
 /** Folds one action in. Mutates and returns `state`; the renderer diffs the DOM. */
 export function apply(state: ViewState, action: Action): ViewState {
-  if (applyTeam(state, action) || applyLead(state, action) || applyTalk(state, action) || applyTrack(state, action) || applyNote(state, action) || applyPin(state, action) || applyPorts(state, action)) return state;
+  if (applyTeam(state, action) || applyLead(state, action) || applyTalk(state, action) || applyTrack(state, action) || applyNote(state, action) || applyPin(state, action) || applySection(state, action) || applyPorts(state, action)) return state;
   switch (action.type) {
     case "host.ready": {
       const p = action.params;
@@ -1467,6 +1483,12 @@ export function apply(state: ViewState, action: Action): ViewState {
     case "pin.waking":
       // folded by applyPin, above
       return state;
+    case "sections":
+    case "section.state":
+    case "section.made":
+    case "section.placed":
+      // folded by applySection, above
+      return state;
     case "ports.loading":
     case "ports":
     case "port.state":
@@ -1768,20 +1790,29 @@ export function heardText(state: ViewState): string {
 }
 
 /**
- * The folder a group of tabs stands for, its live sessions in the order they started, and the
- * workspaces inside it where a session is open, each a group of its own, by name.
+ * A heading of the rail and what stands under it: a folder's, or a section the user made. A
+ * folder's group is its live sessions in the order they started, the agent CLIs waiting there,
+ * and the workspaces inside it where a session is open, each a group of its own, by name, with
+ * the sections the user put under its heading among them. A section's is the tabs the user put
+ * in it and its own sections, or, grouped by folder, those tabs under their folders' headings.
  */
 export interface SessionGroup {
   key: string;
-  /** The workspace's name, or the folder's; with the machine's when it is another node's and outermost. */
+  /** The workspace's name, or the folder's; with the machine's when it is another node's and outermost; or the section's. */
   name: string;
+  /** The folder's path; empty for a section. */
   path: string;
   sessions: SessionCard[];
-  /** The agent CLIs in terminals here that no session stands for yet (`waitingAgent`), after the sessions. */
+  /** The agent CLIs in terminals here that no session stands for yet (`waitingAgent`), after the sessions; in a section, the bare terminals put in it too. */
   terminals: Terminal[];
   groups: SessionGroup[];
   /** Its tabs and every one in the groups inside it: what its heading says it holds while folded. */
   count: number;
+  /** A section's id: absent on a folder's group. */
+  section?: string;
+  /** A folder's machine, and its folder as the machine compares paths (`placeKey`): what a folder named elsewhere is found by. */
+  node?: NodeId;
+  place?: string;
 }
 
 /** A rail heading: its name, and while folded how many tabs it holds out of sight. */
@@ -1796,82 +1827,89 @@ export function placeKey(path: string, platform?: Platform): string {
   return folded ? p.toLowerCase() : p;
 }
 
+/** The tabs a heading's level takes, before they are laid out by folder. */
+interface Held {
+  cards: SessionCard[];
+  terminals: Terminal[];
+}
+
 /**
- * The rail's tabs as a tree of folders, each level by name and the tabs in each in the order
- * their sessions started, so nothing moves as sessions work. A session's folder is its
- * workspace's, or its own cwd without one. A workspace inside another folder where a live
- * session works (a worktree under its repository, a repository under a folder of them) is a
- * group under the innermost such group; a session with no workspace whose cwd is inside a
- * group's folder joins the innermost such group rather than heading one. The outermost groups
- * are the outermost folders of a node where a session is open. An agent CLI waiting in a
- * terminal (`terminals`, from `selectWaitingAgents`) is placed as a session is, by the folder
- * its terminal started in, and its tab follows the sessions' there.
+ * The rail's tabs as a tree of folders and sections, each level by name, folders and sections
+ * mixed, and the tabs in each in the order their sessions started, so nothing moves as sessions
+ * work. A session's folder is its workspace's, or its own cwd without one. A workspace inside
+ * another folder where a live session works (a worktree under its repository, a repository under
+ * a folder of them) is a group under the innermost such group; a session with no workspace whose
+ * cwd is inside a group's folder joins the innermost such group rather than heading one. The
+ * outermost groups are the outermost folders of a node where a session is open. An agent CLI
+ * waiting in a terminal (`terminals`, from `selectWaitingAgents`) is placed as a session is, by
+ * the folder its terminal started in, and its tab follows the sessions' there.
+ *
+ * A tab the user put in a section (`sectionOf`) stands in it instead: a session in the terminal a
+ * section holds stands there too, so a CLI's tab put there keeps its place once its session
+ * starts. A bare terminal (`bare`, the ones Terminals would list) stands in the rail only when it
+ * is in a section. A section stands at the top, or in the section it is inside; with a folder,
+ * under the heading that folder's tabs would stand under at that level, which it keeps there even
+ * with no tab of its own. A section grouping by folder lays its own tabs out as the top is, its
+ * sections among their folders.
  */
-export function selectGroups(state: ViewState, terminals: Terminal[] = [], shown?: string): SessionGroup[] {
-  interface Place {
-    node: string;
-    key: string;
-    path: string;
-    name: string;
-    /** A workspace's folder, not only some session's cwd: inside another, it heads a group of its own. */
-    workspace: boolean;
-  }
-  const places = new Map<string, Place>();
-  const placeOf = (node: NodeId, path: string, w: Workspace | undefined): Place => {
-    const key = placeKey(path, state.nodes.get(node)?.platform);
-    const id = `${node}\n${key}`;
-    let place = places.get(id);
-    if (!place) {
-      place = { node, key, path, name: w?.name ?? lastPart(path), workspace: w !== undefined };
-      places.set(id, place);
-    } else if (w && !place.workspace) {
-      // A bare cwd met first, then the workspace at the same folder: the workspace names it.
-      place.name = w.name;
-      place.workspace = true;
-    }
-    return place;
+export function selectGroups(state: ViewState, terminals: Terminal[] = [], shown?: string, bare: Terminal[] = []): SessionGroup[] {
+  const sections: Map<string, RailSection> = state.sections ?? new Map();
+  const sectionOf: Map<string, string> = state.sectionOf ?? new Map();
+  const inSection = (kind: "session" | "group" | "terminal", id: string): string | undefined => {
+    const s = sectionOf.get(itemKey({ kind, id }));
+    return s !== undefined && sections.has(s) ? s : undefined;
   };
-  const own = new Map<SessionCard, Place>();
+  const held = new Map<string | undefined, Held>();
+  const hold = (section: string | undefined): Held => {
+    let h = held.get(section);
+    if (!h) held.set(section, (h = { cards: [], terminals: [] }));
+    return h;
+  };
   for (const card of state.sessions.values()) {
     const s = card.session;
     if (!railLists(state, card, shown)) continue;
-    const w = s.workspace ? state.workspaces.get(s.workspace) : undefined;
-    own.set(card, placeOf(s.node, w?.path ?? s.cwd, w));
+    const t = s.native.terminal?.id;
+    hold(inSection("session", s.id) ?? (t !== undefined ? inSection("terminal", t) : undefined)).cards.push(card);
   }
-  const ownTerminal = new Map<Terminal, Place>();
-  for (const t of terminals) {
-    const key = placeKey(t.cwd, state.nodes.get(t.node)?.platform);
-    let w: Workspace | undefined;
-    for (const x of state.workspaces.values()) if (x.node === t.node && placeKey(x.path, state.nodes.get(t.node)?.platform) === key) w = x;
-    ownTerminal.set(t, placeOf(t.node, w?.path ?? t.cwd, w));
+  for (const t of terminals) hold(inSection("terminal", t.id)).terminals.push(t);
+  for (const t of bare) {
+    const s = inSection("terminal", t.id);
+    if (s !== undefined) hold(s).terminals.push(t);
   }
-  // Nesting is by path on one node; a folder is not inside itself.
-  const inside = (inner: Place, outer: Place) => inner.node === outer.node && inner.key.startsWith(outer.key + "/");
-  const innermost = (place: Place, among: Iterable<Place>): Place | undefined => {
-    let best: Place | undefined;
-    for (const p of among) if (inside(place, p) && (best === undefined || p.key.length > best.key.length)) best = p;
-    return best;
-  };
-  // A workspace's folder heads a group, and so does a folder inside no other. The outermost
-  // folder around any place heads one, so every place has a head at or around it.
-  const heads = new Set<Place>();
-  for (const p of places.values()) if (p.workspace || innermost(p, places.values()) === undefined) heads.add(p);
-  const groups = new Map<Place, SessionGroup>();
-  for (const head of heads) groups.set(head, { key: `${head.node}\n${head.key}`, name: head.name, path: head.path, sessions: [], terminals: [], groups: [], count: 0 });
-  const headOf = (place: Place): SessionGroup => groups.get(heads.has(place) ? place : innermost(place, heads)!)!;
-  for (const [card, place] of own) headOf(place).sessions.push(card);
-  for (const [t, place] of ownTerminal) headOf(place).terminals.push(t);
-  const roots: SessionGroup[] = [];
-  for (const [head, group] of groups) {
-    const parent = innermost(head, heads);
-    if (parent) {
-      groups.get(parent)!.groups.push(group);
-      continue;
+  // The sections by the one they are in; one whose parent went, or that a loop never reaches from the top, at the top.
+  const inside = new Map<string | undefined, RailSection[]>();
+  const within = (s: RailSection) => (s.parent !== undefined && sections.has(s.parent) ? s.parent : undefined);
+  const reached = new Set<string>();
+  const reach = (id: string | undefined) => {
+    for (const s of sections.values()) {
+      if (within(s) !== id || reached.has(s.id)) continue;
+      reached.add(s.id);
+      reach(s.id);
     }
-    const other = head.node !== state.node ? state.nodes.get(head.node)?.name : undefined;
-    if (other) group.name = `${group.name} · ${other}`;
-    roots.push(group);
+  };
+  reach(undefined);
+  for (const s of sections.values()) {
+    const at = reached.has(s.id) ? within(s) : undefined;
+    const list = inside.get(at) ?? [];
+    list.push(s);
+    inside.set(at, list);
   }
+  const made = new Set<string>();
+  const sectionGroup = (sec: RailSection): SessionGroup => {
+    made.add(sec.id);
+    const h = held.get(sec.id) ?? { cards: [], terminals: [] };
+    const kids = (inside.get(sec.id) ?? []).filter((k) => !made.has(k.id));
+    const key = sectionKey(sec.id);
+    const g: SessionGroup = { key, name: sec.name, path: "", sessions: [], terminals: [], groups: [], count: 0, section: sec.id };
+    if (sec.byFolder) g.groups = folderTree(state, h, kids, sectionGroup, `${key}\n`);
+    else {
+      g.sessions = h.cards;
+      g.terminals = h.terminals;
+      g.groups = kids.map(sectionGroup);
+    }
+    return g;
+  };
+  const roots = folderTree(state, held.get(undefined) ?? { cards: [], terminals: [] }, inside.get(undefined) ?? [], sectionGroup, "");
   const byStart = (a: SessionCard, b: SessionCard) => a.session.startedAt - b.session.startedAt || (a.session.id < b.session.id ? -1 : 1);
   const byName = (a: SessionGroup, b: SessionGroup) => a.name.localeCompare(b.name) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
   // Each level in order, and each group's count with everything under it.
@@ -1887,6 +1925,94 @@ export function selectGroups(state: ViewState, terminals: Terminal[] = [], shown
     return total;
   };
   settle(roots);
+  return roots;
+}
+
+/**
+ * One level of the rail laid out by folder (`selectGroups`): the folders the tabs work in, each
+ * nested in the innermost around it, and the sections there, each under the heading its folder's
+ * tabs would stand under, or at the level without one. Folder groups' keys start with `prefix`:
+ * none at the top, a section's own inside it, so a folder in two places folds apart.
+ */
+function folderTree(state: ViewState, held: Held, sections: RailSection[], sectionGroup: (s: RailSection) => SessionGroup, prefix: string): SessionGroup[] {
+  interface Place {
+    node: string;
+    key: string;
+    path: string;
+    name: string;
+    /** A workspace's folder, not only some session's cwd: inside another, it heads a group of its own. */
+    workspace: boolean;
+  }
+  const places = new Map<string, Place>();
+  const workspaceAt = (node: NodeId, key: string): Workspace | undefined => {
+    let w: Workspace | undefined;
+    for (const x of state.workspaces.values()) if (x.node === node && placeKey(x.path, state.nodes.get(node)?.platform) === key) w = x;
+    return w;
+  };
+  const placeOf = (node: NodeId, path: string, w: Workspace | undefined): Place => {
+    const key = placeKey(path, state.nodes.get(node)?.platform);
+    const id = `${node}\n${key}`;
+    let place = places.get(id);
+    if (!place) {
+      place = { node, key, path, name: w?.name ?? lastPart(path), workspace: w !== undefined };
+      places.set(id, place);
+    } else if (w && !place.workspace) {
+      // A bare cwd met first, then the workspace at the same folder: the workspace names it.
+      place.name = w.name;
+      place.workspace = true;
+    }
+    return place;
+  };
+  const own = new Map<SessionCard, Place>();
+  for (const card of held.cards) {
+    const s = card.session;
+    const w = s.workspace ? state.workspaces.get(s.workspace) : undefined;
+    own.set(card, placeOf(s.node, w?.path ?? s.cwd, w));
+  }
+  const ownTerminal = new Map<Terminal, Place>();
+  for (const t of held.terminals) {
+    const w = workspaceAt(t.node, placeKey(t.cwd, state.nodes.get(t.node)?.platform));
+    ownTerminal.set(t, placeOf(t.node, w?.path ?? t.cwd, w));
+  }
+  // A section with a folder stands where a session working in that folder would.
+  const ownSection = new Map<RailSection, Place>();
+  const loose: RailSection[] = [];
+  for (const s of sections) {
+    if (s.folder === undefined) {
+      loose.push(s);
+      continue;
+    }
+    const w = workspaceAt(s.folder.node, placeKey(s.folder.path, state.nodes.get(s.folder.node)?.platform));
+    ownSection.set(s, placeOf(s.folder.node, w?.path ?? s.folder.path, w));
+  }
+  // Nesting is by path on one node; a folder is not inside itself.
+  const inside = (inner: Place, outer: Place) => inner.node === outer.node && inner.key.startsWith(outer.key + "/");
+  const innermost = (place: Place, among: Iterable<Place>): Place | undefined => {
+    let best: Place | undefined;
+    for (const p of among) if (inside(place, p) && (best === undefined || p.key.length > best.key.length)) best = p;
+    return best;
+  };
+  // A workspace's folder heads a group, and so does a folder inside no other. The outermost
+  // folder around any place heads one, so every place has a head at or around it.
+  const heads = new Set<Place>();
+  for (const p of places.values()) if (p.workspace || innermost(p, places.values()) === undefined) heads.add(p);
+  const groups = new Map<Place, SessionGroup>();
+  for (const head of heads) groups.set(head, { key: `${prefix}${head.node}\n${head.key}`, name: head.name, path: head.path, sessions: [], terminals: [], groups: [], count: 0, node: head.node, place: head.key });
+  const headOf = (place: Place): SessionGroup => groups.get(heads.has(place) ? place : innermost(place, heads)!)!;
+  for (const [card, place] of own) headOf(place).sessions.push(card);
+  for (const [t, place] of ownTerminal) headOf(place).terminals.push(t);
+  for (const [s, place] of ownSection) headOf(place).groups.push(sectionGroup(s));
+  const roots: SessionGroup[] = loose.map(sectionGroup);
+  for (const [head, group] of groups) {
+    const parent = innermost(head, heads);
+    if (parent) {
+      groups.get(parent)!.groups.push(group);
+      continue;
+    }
+    const other = head.node !== state.node ? state.nodes.get(head.node)?.name : undefined;
+    if (other) group.name = `${group.name} · ${other}`;
+    roots.push(group);
+  }
   return roots;
 }
 
@@ -6761,9 +6887,10 @@ export function groupMemberWords(g: Group): string {
  * folder on its machine, counted in that group's heading and in every heading around it. With no
  * home, or no group there now, it stands under its team when it has one, else under Groups. In
  * the order they were made, so nothing moves as they are posted in. `groups` is `selectGroups`'
- * tree, whose counts this adds to.
+ * tree, whose counts this adds to. One the user put in a section stands in it, a team's own chat
+ * too: under its home's folder there when the section groups by folder, else in the section.
  */
-export function placeGroupChats(state: Pick<ViewState, "groups" | "nodes"> & Partial<Pick<ViewState, "teams">>, groups: SessionGroup[]): { placed: Map<string, Group[]>; loose: Group[]; byTeam: Map<string, Group[]> } {
+export function placeGroupChats(state: Pick<ViewState, "groups" | "nodes"> & Partial<Pick<ViewState, "teams" | "sections" | "sectionOf">>, groups: SessionGroup[]): { placed: Map<string, Group[]>; loose: Group[]; byTeam: Map<string, Group[]> } {
   const placed = new Map<string, Group[]>();
   const loose: Group[] = [];
   const byTeam = new Map<string, Group[]>();
@@ -6774,13 +6901,26 @@ export function placeGroupChats(state: Pick<ViewState, "groups" | "nodes"> & Par
   };
   const chats = [...state.groups.values()].sort((a, b) => Number(b.teamChat === true) - Number(a.teamChat === true) || a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   for (const chat of chats) {
+    const home = chat.home;
+    const homeKey = home ? placeKey(home.path, state.nodes.get(home.node)?.platform) : undefined;
+    const section = state.sectionOf?.get(itemKey({ kind: "group", id: chat.id }));
+    const held = section !== undefined && state.sections?.has(section) ? sectionPathTo(groups, section) : [];
+    const sec = held.at(-1);
+    if (sec) {
+      const path = [...held, ...(home && homeKey !== undefined ? groupPathTo(sec.groups, home.node, homeKey) : [])];
+      const at = path.at(-1)!;
+      const list = placed.get(at.key) ?? [];
+      list.push(chat);
+      placed.set(at.key, list);
+      for (const g of path) g.count += 1;
+      continue;
+    }
     const team = chat.team !== undefined && state.teams?.has(chat.team) ? chat.team : undefined;
     if (team && chat.teamChat) {
       toTeam(team, chat);
       continue;
     }
-    const home = chat.home;
-    const path = home ? groupPathTo(groups, home.node, placeKey(home.path, state.nodes.get(home.node)?.platform)) : [];
+    const path = home && homeKey !== undefined ? groupPathTo(groups, home.node, homeKey) : [];
     const at = path.at(-1);
     if (at) {
       const list = placed.get(at.key) ?? [];
@@ -6798,11 +6938,20 @@ export function placeGroupChats(state: Pick<ViewState, "groups" | "nodes"> & Par
 /** The folder groups from the outermost to the innermost that hold folder `key` on `node`. */
 function groupPathTo(level: SessionGroup[], node: string, key: string): SessionGroup[] {
   for (const g of level) {
-    const cut = g.key.indexOf("\n");
-    const gNode = g.key.slice(0, cut);
-    const gKey = g.key.slice(cut + 1);
-    if (gNode !== node || (key !== gKey && !key.startsWith(gKey + "/"))) continue;
+    // a section's heading is no folder's, and what is in it was put there
+    if (g.node === undefined || g.place === undefined) continue;
+    if (g.node !== node || (key !== g.place && !key.startsWith(g.place + "/"))) continue;
     return [g, ...groupPathTo(g.groups, node, key)];
+  }
+  return [];
+}
+
+/** The groups from the outermost to the section `id`'s own, wherever in the tree it stands; empty when it is in none. */
+export function sectionPathTo(level: SessionGroup[], id: string): SessionGroup[] {
+  for (const g of level) {
+    if (g.section === id) return [g];
+    const inner = sectionPathTo(g.groups, id);
+    if (inner.length > 0) return [g, ...inner];
   }
   return [];
 }
