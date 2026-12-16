@@ -233,6 +233,42 @@ describe("agent messages across nodes", () => {
     c.close();
   }, 40_000);
 
+  test("a message into a session that runs without prompts is asked about on its machine until that machine's bypass switch is on", async () => {
+    primary = await startPrimary();
+    alpha = await startSecondary(primary, { agent: true, node: 'name = "Alpha"\n' });
+    beta = await startSecondary(primary, { agent: true, node: 'name = "Beta"\n' });
+    await linked(alpha);
+    await linked(beta);
+    await waitFor(() => primary!.d.nodes.linkedTo(alpha!.identity.id) && primary!.d.nodes.linkedTo(beta!.identity.id));
+    const a = await spawnOn(alpha);
+    const b = await spawnOn(beta);
+    await waitFor(() => primary!.d.nodes.mirror.ownerOfSession(a.id) === alpha!.identity.id && primary!.d.nodes.mirror.ownerOfSession(b.id) === beta!.identity.id, 10_000);
+    // Beta's session as one in bypass whose own Claude takes any session's message
+    beta.sessions.bypasses = (id) => id === b.id;
+    beta.sessions.acceptsInbound = (id) => id === b.id;
+    const c = await client(primary.d);
+    try {
+      const held = callAs(alpha, a, "send_message", { to: b.id, text: "the robe is ready" });
+      const ask = await waitFor(() => beta!.asks.listOpen().find((x) => x.source.kind === "gate" && x.source.action === "agent.escalate"), 10_000);
+      expect(ask.title).toContain("which runs without asking?");
+      expect(agentTurns(beta, b)).toEqual([]);
+      beta.asks.answer(ask.id, { option: "allow" }, { kind: "user", client: "cli_01ARZ3NDEKTSV4RRFFQ69G5FB7" });
+      expect((await held).isError).toBeUndefined();
+      await waitFor(() => agentTurns(beta!, b).length === 1, 10_000);
+
+      await c.request("agents.accept", { node: beta.identity.id, on: true });
+      const asked = beta.asks.listOpen().length;
+      expect((await callAs(alpha, a, "send_message", { to: b.id, text: "and its icon" })).text).toMatch(/^Sent to /);
+      await waitFor(() => agentTurns(beta!, b).length === 2, 10_000);
+      expect(beta.asks.listOpen()).toHaveLength(asked);
+      // the first was asked about, the second let in by the switch: both are in Beta's audit log
+      const rows = beta.store.audit.list({ limit: 50 }).filter((e: AuditEntry) => e.action === "agent.escalate");
+      expect(rows.map((e) => e.decision).sort()).toEqual(["allow", "ask"]);
+    } finally {
+      c.close();
+    }
+  }, 60_000);
+
   test("the bypass switch is set on the node an app on the primary names, and that node's row says so", async () => {
     primary = await startPrimary();
     alpha = await startSecondary(primary, { node: 'name = "Alpha"\n' });

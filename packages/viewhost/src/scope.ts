@@ -372,7 +372,7 @@ export interface ScopeControlsOptions {
 }
 
 const ACCEPT_LABEL = "Accept agent messages in bypass sessions";
-const ACCEPT_HELP = "Claude Code sessions that skip permission prompts take messages from your other sessions at once. Left off, Claude holds each one until you allow it.";
+const ACCEPT_HELP = "Sessions that skip permission prompts take messages from your other sessions at once. Left off, a message waits until you allow it.";
 
 /** One machine's controls as groups: its accounts, tether only, its bypass switch where it has one, and the two folder lists. */
 export function scopeControls(m: ScopeMachine, o: ScopeControlsOptions): HTMLElement[] {

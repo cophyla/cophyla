@@ -34,7 +34,7 @@ export interface GateRequest {
   loosens?: boolean;
   /** The principal is this node's own primary, let work here unasked at the join: an ask by class default is an allow. */
   trusted?: boolean;
-  /** The principal is an agent session that runs without permission prompts: a built-in rule's ask is an allow. */
+  /** The principal is an agent session that runs without permission prompts, or the user switched this ask off: a built-in rule's ask is an allow. */
   unprompted?: boolean;
   /** The result as the audit row keeps it, when it carries a secret the generic redaction would miss. */
   redactResult?: (result: unknown) => unknown;

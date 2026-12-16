@@ -525,8 +525,9 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
   /** This node's terminals as its link serves them, and whether it starts any for the cluster's clients, once built. */
   let nodeTerminals: NodeTerminals | undefined;
   let servesTerminals: () => boolean = () => false;
-  // Agent messaging's switch: Claude sessions that run without prompts let agents' messages in
-  // without their hold. The app's switch, kept on the node, wins over `[agent_messages]`.
+  // Agent messaging's switch: sessions that run without prompts let agents' messages in, with
+  // neither Claude's hold nor the gate's ask. The app's switch, kept on the node, wins over
+  // `[agent_messages]`.
   const acceptInBypass = (): boolean => {
     const kept = store.kv.get(AGENT_SWITCH_NS, "accept_in_bypass");
     return typeof kept === "boolean" ? kept : config.agent_messages.accept_in_bypass;
@@ -1472,6 +1473,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     files: () => agentFiles,
     asks,
     ...(opts.transfers?.toolWaitMs !== undefined ? { toolWaitMs: opts.transfers.toolWaitMs } : {}),
+    accepting: acceptInBypass,
     accept: (on) => {
       store.kv.put(AGENT_SWITCH_NS, "accept_in_bypass", on);
       log.info("agents' messages into bypass sessions", { accept: on });

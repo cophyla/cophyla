@@ -12,7 +12,8 @@
 // way in, in its envelope (`envelope.ts`): here, or by forwarding `session.send` as `agent` to
 // the node that owns the session. There, a message from a session that prompts into one that
 // runs without prompts is asked about too (`agent.escalate`), unless the session is a Claude
-// one that holds such a message itself. Whatever waits on the user is answered at once as
+// one that holds such a message itself, or the user let agents' messages into that machine's
+// sessions (the bypass switch, `agents.accept`). Whatever waits on the user is answered at once as
 // held, and delivered once they allow it; a denial or an expiry comes back to the sender as a
 // notice in the same envelope, from cophyla, so it never waits for an answer that will not come.
 //
@@ -127,6 +128,8 @@ export interface AgentMessagesDeps {
   version: string;
   /** The bypass switch: lets agents' messages into this node's Claude sessions that run without prompts, or takes that back. */
   accept?: (on: boolean) => void;
+  /** Whether the bypass switch is on here: the user lets agents' messages into this node's sessions that run without prompts. */
+  accepting?: () => boolean;
   /** The connections to other users' terminals, on the node that routes. */
   connections?: () => Connections | undefined;
   /** The agents in focus, on the node that routes. */
@@ -1047,7 +1050,12 @@ export class AgentMessages {
     return dropped.length > 0 ? { ...r, dropped } : r;
   }
 
-  /** The parity rule: a message from a session that prompts, into one of this node's that runs without prompts, waits on the user unless the session holds it itself. */
+  /**
+   * The parity rule: a message from a session that prompts, into one of this node's that runs
+   * without prompts, waits on the user, unless the session holds it itself or the bypass switch
+   * is on, which is the user's word that such messages get in. Gated either way, so a rule of
+   * the user's still decides and the audit log says it went.
+   */
   private async parity(s: Session, text: string, agent: EnvelopeInfo & { mode?: AgentMode }, onPending?: (ask: Ask) => void): Promise<void> {
     if (!agent.from || agent.mode === "bypass" || this.deps.sessions.bypasses(s.id) !== true) return;
     if (s.harness === "claude" && !this.deps.sessions.acceptsInbound(s.id)) return;
@@ -1059,6 +1067,7 @@ export class AgentMessages {
         target: s.id,
         args: { from: agent.from.alias, text: cap(text), id: agent.messageId },
         sessionKey: agent.from.session,
+        ...(this.deps.accepting?.() ? { unprompted: true } : {}),
         ask: { title: `Let ${agent.from.alias}, which asks before it acts, message ${where}, which runs without asking?`, detail: cap(text) },
       },
       () => undefined,

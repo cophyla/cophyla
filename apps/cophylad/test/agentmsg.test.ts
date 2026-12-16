@@ -266,7 +266,7 @@ interface Rig {
   talk?: TalkLog;
 }
 
-function rig(opts: { toml?: string; local: Session[]; mirror?: Session[]; nodes?: NodeRecord[]; bypass?: Record<string, boolean>; accepts?: Record<string, boolean>; held?: Set<string>; linked?: Set<string>; grants?: Record<string, Access>; routes?: boolean; notes?: (session: string) => string | undefined; primary?: (method: string, params: unknown) => Promise<unknown>; talk?: boolean; leads?: (caller: string, target: string) => boolean; noteBook?: Notes }): Rig {
+function rig(opts: { toml?: string; local: Session[]; mirror?: Session[]; nodes?: NodeRecord[]; bypass?: Record<string, boolean>; accepts?: Record<string, boolean>; accepting?: boolean; held?: Set<string>; linked?: Set<string>; grants?: Record<string, Access>; routes?: boolean; notes?: (session: string) => string | undefined; primary?: (method: string, params: unknown) => Promise<unknown>; talk?: boolean; leads?: (caller: string, target: string) => boolean; noteBook?: Notes }): Rig {
   const config = Config.parse(Bun.TOML.parse(opts.toml ?? ""));
   const store = new Store(":memory:");
   store.migrate();
@@ -318,7 +318,7 @@ function rig(opts: { toml?: string; local: Session[]; mirror?: Session[]; nodes?
   const talk = opts.talk ? new TalkLog({ store, bus, log: silentLogger }) : undefined;
   const leads = opts.leads;
   const leaders = leads ? () => ({ route: (caller: string, target: Session) => (leads(caller, target.id) ? { lead: true } : undefined) }) as never : undefined;
-  const router = new AgentMessages({ config: cfg, self: () => ({ id: DESK, name: "Desk" }), sessions, cluster, gate, log: silentLogger, version: "test", ...(groups ? { groups } : {}), ...(talk ? { talk: () => talk } : {}), ...(leaders ? { leaders } : {}), ...(opts.noteBook ? { notes: () => opts.noteBook } : {}) });
+  const router = new AgentMessages({ config: cfg, self: () => ({ id: DESK, name: "Desk" }), sessions, cluster, gate, log: silentLogger, version: "test", ...(groups ? { groups } : {}), ...(talk ? { talk: () => talk } : {}), ...(leaders ? { leaders } : {}), ...(opts.noteBook ? { notes: () => opts.noteBook } : {}), accepting: () => opts.accepting === true });
   const call: Rig["call"] = async (caller, tool, args, meta) => {
     const answer = (await router.mcp({ harness: caller.harness, ...(caller.native.pid ? { ppid: caller.native.pid } : {}) }, { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: tool, arguments: args, ...(meta ? { _meta: meta } : {}) } })) as { result: { content: { text: string }[]; isError?: boolean } };
     return { text: answer.result.content[0]!.text, ...(answer.result.isError ? { isError: true } : {}) };
@@ -448,7 +448,7 @@ describe("the router", () => {
     expect(r.sent[0]!.opts).toEqual({ from: "agent", agent: notice, more: [{ info: { from: free.from, messageId: free.messageId }, text: "the docs are merged" }] });
   });
 
-  test("a Claude session in bypass holds such a message itself: no second ask; with accept it is asked here", async () => {
+  test("a Claude session in bypass holds such a message itself: no second ask; one that takes them by the user's own Claude setting, the switch off, is asked about here", async () => {
     const me = sess("codex", "C:/work/api");
     const yolo = sess("claude", "C:/work/web", { native: { id: "c-y", pid: 4300, transport: "pipe" } });
     const r = rig({ local: [me, yolo], bypass: { [yolo.id]: true }, held: new Set([yolo.id]) });
@@ -462,6 +462,32 @@ describe("the router", () => {
     const both = rig({ local: [me, yolo], bypass: { [yolo.id]: true }, accepts: { [yolo.id]: true } });
     const free = await both.call(me, "send_message", { to: "web-claude", text: "hi" }, { threadId: me.native.id, "x-codex-turn-metadata": { sandbox_mode: "danger-full-access" } });
     expect(free.text).toMatch(/^Sent to web-claude/);
+  });
+
+  test("with the machine's bypass switch on, one that prompts gets into one that does not unasked, Codex into Claude and back, and the audit log keeps it", async () => {
+    const codex = sess("codex", "C:/work/api");
+    const claude = sess("claude", "C:/work/web", { native: { id: "c-w", pid: 4300, transport: "pipe" } });
+    const meta = { threadId: codex.native.id, "x-codex-turn-metadata": { sandbox_mode: "workspace-write" } };
+    const r = rig({ local: [codex, claude], bypass: { [claude.id]: true }, accepts: { [claude.id]: true }, accepting: true });
+    expect((await r.call(codex, "send_message", { to: "web-claude", text: "the robe is ready" }, meta)).text).toMatch(/^Sent to web-claude/);
+    expect(r.asks.listOpen()).toHaveLength(0);
+    expect(r.sent).toMatchObject([{ id: claude.id, text: "the robe is ready", opts: { from: "agent", agent: { from: { session: codex.id } } } }]);
+    expect(r.store.audit.list({ limit: 10 }).find((e) => e.action === "agent.escalate")).toMatchObject({ principal: { kind: "harness", session: codex.id }, target: claude.id, decision: "allow", outcome: "ok" });
+    // a Codex thread with full access takes a prompting session's too
+    const back = rig({ local: [codex, claude], bypass: { [codex.id]: true, [claude.id]: false }, accepting: true });
+    expect((await back.call(claude, "send_message", { to: "api-codex", text: "thanks" })).text).toMatch(/^Sent to api-codex/);
+    expect(back.asks.listOpen()).toHaveLength(0);
+  });
+
+  test("the switch on, a rule of the user's still asks or denies", async () => {
+    const codex = sess("codex", "C:/work/api");
+    const claude = sess("claude", "C:/work/web", { native: { id: "c-w", pid: 4300, transport: "pipe" } });
+    const on = { local: [codex, claude], bypass: { [claude.id]: true }, accepts: { [claude.id]: true }, accepting: true };
+    const asking = rig({ ...on, toml: `[gate.rules]\n"harness:agent.escalate" = "ask"\n` });
+    expect((await asking.call(codex, "send_message", { to: "web-claude", text: "hi" }, { threadId: codex.native.id })).text).toMatch(/^Waiting for the user's approval/);
+    const denying = rig({ ...on, toml: `[gate.rules]\n"harness:agent.escalate@${claude.id}" = "deny"\n` });
+    expect(await denying.call(codex, "send_message", { to: "web-claude", text: "hi" }, { threadId: codex.native.id })).toMatchObject({ isError: true });
+    expect(denying.sent).toHaveLength(0);
   });
 
   test("a session on another node is reached by forwarding to it; an offline node fails at once", async () => {

@@ -702,9 +702,10 @@ export const AgentMessagesConfig = z.object({
   /** Write the server into each profile's configuration at start; off takes it out. */
   install: z.boolean().default(true),
   /**
-   * Let agents' messages into Claude sessions that run without permission prompts, without
-   * Claude's own hold: writes `crossSessionInbound: "accept"` into each Claude profile, which
-   * lets in any session's message, Claude's own `SendMessage` too. Once the app's switch has
+   * Let agents' messages into sessions that run without permission prompts, from one that
+   * prompts too, with neither the gate's ask (`agent.escalate`) nor Claude's own hold: writes
+   * `crossSessionInbound: "accept"` into each Claude profile, which lets in any session's
+   * message, Claude's own `SendMessage` too. Once the app's switch has
    * been used, that switch, kept on the node, wins over this.
    */
   accept_in_bypass: z.boolean().default(false),
@@ -1186,7 +1187,7 @@ restart_backoff_max_ms = 30000
 [agent_messages]
 enabled = true                 # off: calls are refused and the server leaves every profile at the next start
 install = true                 # write the server into each profile at start; false takes it out
-accept_in_bypass = false       # let messages into Claude sessions in bypass without Claude's hold (the app's switch wins once used)
+accept_in_bypass = false       # let messages into sessions in bypass without asking, Claude's own hold included (the app's switch wins once used)
 max_chars = 32000              # the most characters a message may have
 per_minute = 20                # messages a session may send in a minute
 per_target_per_minute = 6      # ... and to any one session

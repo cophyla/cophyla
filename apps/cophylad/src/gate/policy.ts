@@ -36,9 +36,10 @@ export interface PolicyQuery {
    */
   trusted?: boolean;
   /**
-   * The principal is an agent session that runs without permission prompts: a built-in rule
-   * that asks is an allow for it, as its own harness asks nothing (the parity rule). The
-   * user's own rules still decide.
+   * The principal is an agent session that runs without permission prompts, whose own harness
+   * asks nothing (the parity rule), or the user switched this ask off (agents' messages into
+   * sessions that run without prompts, `agents.accept`): a built-in rule that asks is an
+   * allow. The user's own rules still decide.
    */
   unprompted?: boolean;
 }
