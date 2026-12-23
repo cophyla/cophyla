@@ -222,11 +222,11 @@ describe("config", () => {
     expect(parseConfig('[nodes]\ntoken = "short"\n').nodes.token).toBe("short");
   });
 
-  test("the remote section: off by default, the host kinds, the web transport, a positive width", () => {
+  test("the remote section: off by default, lent by default, the host kinds, the web transport, a positive width", () => {
     const c = parseConfig("");
-    expect(c.remote).toEqual({ enabled: false, host: "auto", install: true, web: true, web_transport: "websocket", lan_route: true, screenshot_width: 1280, poll_ms: 3000 });
-    const s = parseConfig('[remote]\nenabled = true\nhost = "sunshine"\ninstall = false\nhost_command = "/usr/bin/sunshine"\nhost_user = "me"\nhost_password = "pw"\nweb_transport = "webrtc"\nlan_route = false\nscreenshot_width = 640\n');
-    expect(s.remote).toMatchObject({ enabled: true, host: "sunshine", install: false, host_command: "/usr/bin/sunshine", host_user: "me", host_password: "pw", web_transport: "webrtc", lan_route: false, screenshot_width: 640 });
+    expect(c.remote).toEqual({ enabled: false, lend: true, host: "auto", install: true, web: true, web_transport: "websocket", lan_route: true, screenshot_width: 1280, poll_ms: 3000 });
+    const s = parseConfig('[remote]\nenabled = true\nhost = "sunshine"\ninstall = false\nhost_command = "/usr/bin/sunshine"\nhost_user = "me"\nhost_password = "pw"\nweb_transport = "webrtc"\nlan_route = false\nscreenshot_width = 640\nlend = false\n');
+    expect(s.remote).toMatchObject({ enabled: true, host: "sunshine", install: false, host_command: "/usr/bin/sunshine", host_user: "me", host_password: "pw", web_transport: "webrtc", lan_route: false, screenshot_width: 640, lend: false });
     expect(() => parseConfig('[remote]\nhost = "rustdesk"\n')).toThrow(/remote.host/);
     expect(() => parseConfig('[remote]\nweb_transport = "udp"\n')).toThrow(/remote.web_transport/);
     expect(() => parseConfig("[remote]\nscreenshot_width = 0\n")).toThrow(/remote.screenshot_width/);

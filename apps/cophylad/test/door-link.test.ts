@@ -270,7 +270,7 @@ describe("a machine at its sign-in screen", () => {
     const setup = await start({ hands: true });
     const { p, s } = setup;
     const id = s.identity.id;
-    // from the primary the switch is the owner's, as sharing is
+    // from the primary the switch is the owner's, even while the desktop is lent
     const ui = await client(p.d, "desk app");
     closers.push(() => ui.close());
     const thrown = await ui.call("remote.door", { node: id, on: true });

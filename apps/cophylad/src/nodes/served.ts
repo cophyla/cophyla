@@ -5,8 +5,9 @@
 // the table; `metrics.subscribe`, `metrics.unsubscribe` and `metrics.history` (client
 // methods, not capability ones) are served here too, so the primary's clients can watch
 // this node, `remote.invite`, `remote.revoke`, `remote.enable` and `remote.disable` likewise,
-// so they can hand out and take back access to this desktop and switch its sharing (not on a
-// hands node's, whose desktop is its owner's), and `remote.door`, its sign-in door (a hands
+// so they can hand out and take back access to this desktop and switch its sharing (a lent
+// machine's too, hands or sharing some folders alone, unless its owner keeps its desktop with
+// `[remote] lend = false`), and `remote.door`, its sign-in door (a hands
 // node's is its owner's to switch too, on the machine), `profile.update`, so they can set this node's profiles,
 // `direct.enable` and `direct.disable`, so they can switch this node's direct connections,
 // `agents.accept`, so they can let agents' messages into its bypass sessions (not a lent
@@ -22,8 +23,8 @@
 // On a node whose owner shared some folders alone (`confine.ts`) this is where the primary's
 // requests are checked: a session, a workspace or a path outside is refused, and so is the
 // state of a repository whose root is above them; the lists and the searches answer what is
-// inside, and the audit row keeps that answer; editable and network tools, the desktop,
-// this node's profiles and its terminals are refused, and so is a start in a mode looser than
+// inside, and the audit row keeps that answer; editable and network tools, the desktop (when
+// its owner keeps it), this node's profiles and its terminals are refused, and so is a start in a mode looser than
 // asking before each edit, a profile's launch being the owner's. An ask this node does not
 // hold, or one about something outside, is `not_found`. On a node that answers its asks
 // itself (`--answer-here`), the primary answers none of them. On a machine whose owner let
@@ -261,7 +262,7 @@ export interface ServeDeps {
   answerHere?: () => boolean;
   /** The owner let the primary work here without asking, at the join: what the class default would ask is allowed. */
   trusted?: () => boolean;
-  /** This node joined as hands: a guest, whose desktop the primary does not switch. */
+  /** This node joined as hands: a guest, whose desktop the primary switches only while it is lent (`[remote] lend`). */
   hands?: () => boolean;
   /** This node's own sessions, workspaces and asks, for the checks. */
   local?: {
@@ -306,6 +307,11 @@ export class NodeServer {
   /** Through this node's gate, the primary trusted where the owner let it work here unasked. */
   private gated<T>(req: GateRequest, handler: (ctx: GateContext) => Promise<T> | T, opts?: RunOptions): Promise<T> {
     return this.deps.gate.run(this.deps.trusted?.() ? { ...req, trusted: true } : req, handler, opts);
+  }
+
+  /** Whether this desktop, lent to the cluster, is the primary's to share and reach too (`[remote] lend`, on unless its owner keeps it). */
+  private lendsDesktop(): boolean {
+    return this.deps.remote?.lends === true;
   }
 
   /** The folders this node shares, when its owner named some; undefined when the primary sees the machine. */
@@ -376,7 +382,8 @@ export class NodeServer {
       }
       case "remote.pair":
       case "remote.screenshot":
-        throw new RpcError("denied", "this node shares folders alone, not its desktop");
+        if (!this.lendsDesktop()) throw new RpcError("denied", "this node shares folders alone, not its desktop");
+        return;
       case "terminal.prompt":
         throw new RpcError("denied", "this node shares folders alone: nothing is typed into its terminals for the primary");
       default:
@@ -442,10 +449,12 @@ export class NodeServer {
     if ((NODE_SERVED_METRICS as readonly string[]).includes(method)) return this.serveMetrics(method as (typeof NODE_SERVED_METRICS)[number], params);
     if ((NODE_SERVED_USAGE as readonly string[]).includes(method)) return this.serveUsage(params);
     if ((NODE_SERVED_REMOTE as readonly string[]).includes(method)) {
-      if (this.confined()) throw new RpcError("denied", "this node shares folders alone, not its desktop");
-      // a hands node's owner switches its sharing; while it is on, Share from elsewhere is a Retry, which switches nothing
+      // a lent machine's desktop is the primary's to share and reach unless its owner keeps it ([remote] lend = false); its door is its owner's either way
+      const lends = this.lendsDesktop();
+      if (this.confined() && (!lends || method === "remote.door")) throw new RpcError("denied", "this node shares folders alone, not its desktop");
+      // kept by a hands node's owner, its sharing is theirs to switch; while it is on, Share from elsewhere is a Retry, which switches nothing
       const retry = method === "remote.enable" && this.deps.remote?.enabled === true;
-      if ((method === "remote.enable" || method === "remote.disable") && this.deps.hands?.() && !retry) throw new RpcError("denied", "this node joined as hands: sharing its desktop is its owner's to switch, in Cophyla on this machine");
+      if ((method === "remote.enable" || method === "remote.disable") && this.deps.hands?.() && !lends && !retry) throw new RpcError("denied", "this node joined as hands: sharing its desktop is its owner's to switch, in Cophyla on this machine");
       if (method === "remote.door" && this.deps.hands?.()) throw new RpcError("denied", "this node joined as hands: its sign-in door is its owner's to switch, in Cophyla on this machine");
       return this.serveRemote(method as (typeof NODE_SERVED_REMOTE)[number], params);
     }

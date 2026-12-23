@@ -587,6 +587,14 @@ export const RemoteConfig = z.object({
    * used, that switch, kept on the node, wins over this.
    */
   enabled: z.boolean().default(false),
+  /**
+   * On a machine lent to a cluster, joined as hands or sharing some folders alone: its
+   * primary's apps switch its sharing on and off and reach its desktop, as on one of the
+   * user's own machines. Off, the desktop is its owner's: Share from elsewhere is refused, and
+   * one that shares some folders alone shows the cluster no desktop. Its sign-in door is
+   * its owner's to switch either way.
+   */
+  lend: z.boolean().default(true),
   /** Which host to run: `auto` takes whichever is installed, Apollo first (Apollo is Windows-only). */
   host: z.enum(["auto", "apollo", "sunshine"]).default("auto"),
   /** Install a missing host or viewer through the package manager (winget, brew, flatpak). */
@@ -1142,7 +1150,8 @@ account_join = true            # signed in, join the account's machines on its o
 # brain's screenshot needs no host at all.
 [remote]
 enabled = false                # share this desktop; the app's Share / Stop sharing, once used, wins over this
-host = "auto"                  # auto | apollo | sunshine
+lend = true                    # lent to a cluster (hands, or some folders alone): its primary's apps share this desktop and reach it; false keeps it yours
+host = "auto"               # auto | apollo | sunshine
 install = true                 # acquire a missing host or viewer through the package manager
 # host_command = "C:\\Program Files\\Apollo\\sunshine.exe"   # over the known install paths
 # moonlight = "C:\\Program Files\\Moonlight Game Streaming\\Moonlight.exe"

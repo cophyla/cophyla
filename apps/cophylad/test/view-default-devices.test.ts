@@ -419,6 +419,17 @@ describe("Devices: who can view a desktop", () => {
     expect(card(state, LAPTOP).note).toBeUndefined();
   });
 
+  test("a machine lent as hands that lends its desktop, seen from another: Share and Stop sharing as on one of the user's own", () => {
+    const state = cluster();
+    const mac = state.nodes.get(MAC)!;
+    apply(state, { type: "node.state", params: { ...mac, capabilities: { ...mac.capabilities, lendsDesktop: true } } });
+    remote(state, { node: MAC, host: { kind: "none", status: "off" }, streaming: false, viewers: [] });
+    expect(card(state, MAC)).toMatchObject({ share: true, stop: false });
+    expect(card(state, MAC).note).toBeUndefined();
+    remote(state, { node: MAC, host: { kind: "apollo", status: "ready" }, streaming: false, viewers: [] });
+    expect(card(state, MAC)).toMatchObject({ share: false, stop: true, connect: true });
+  });
+
   test("a desktop's state in words: not shared, shared, being watched, coming up, failing", () => {
     expect(desktopWords({ host: { kind: "none", status: "off" }, streaming: false })).toBe("Not shared");
     expect(desktopWords({ host: { kind: "apollo", status: "ready" }, streaming: false })).toBe("Shared");

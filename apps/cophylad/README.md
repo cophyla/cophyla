@@ -810,7 +810,13 @@ only the requests it knows, carries it too.
 Sharing this node's desktop is a switch: `remote.enable` and `remote.disable` (the app's Share
 and Stop sharing, forwarded to the node they name and gated there), kept in the store as
 `remote_enabled` over `[remote] enabled`, which is only where it starts. Viewing another
-node's needs no flag, since every `remote.open` is gated. With it on, the module finds the host (Apollo, else
+node's needs no flag, since every `remote.open` is gated. A machine lent to a cluster, joined
+as hands or sharing some folders alone, lends its desktop too unless its owner sets `[remote]
+lend = false`: its primary's apps switch its sharing, pair with it and connect to it as on
+one of the user's own machines (`capabilities.lendsDesktop`; one that shares some folders
+alone sends its `remote.state` up then). Kept, Share and Stop sharing from elsewhere are refused
+there, a Retry while its owner shares it taken, and a folders-alone machine shows no desktop.
+With it on, the module finds the host (Apollo, else
 Sunshine, or `[remote] host_command`), installs it with winget, brew or flatpak when it is
 missing and `[remote] install` is on (the Windows installer elevates, so the user answers
 UAC), starts the Windows service if it is stopped, sets the host's credentials through its
@@ -880,8 +886,8 @@ A Windows machine that is not the primary, its desktop shared, can be reached wh
 signed in there, or its screen is locked with Cophyla not running, after a restart too: its
 sign-in door. `remote.door {node?, on}` is the switch (`remote_enabled`'s neighbour
 `door_enabled` in the store), asked about on the machine like Share when it comes from
-elsewhere (`doorAsk`); a hands node's is its owner's to switch, in Cophyla on that machine, as
-its sharing is (the primary's is refused in `served.ts`), and its door joins as hands, as the
+elsewhere (`doorAsk`); a hands node's is its owner's to switch, in Cophyla on that machine,
+even while it lends its desktop (the primary's is refused in `served.ts`), and its door joins as hands, as the
 node does. It is one of the join's questions too (`node.join {door}`: the join form's box,
 `join --door`), the machine's own setup. The first time on it installs the door's Windows service,
 **CophylaDoor**, with one administrator's prompt on that machine's own screen

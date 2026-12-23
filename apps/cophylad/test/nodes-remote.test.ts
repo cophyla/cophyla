@@ -46,8 +46,8 @@ function seamsFor(seams: RemoteSeams, fake?: FakeApollo) {
   };
 }
 
-const remoteToml = (enabled: boolean, seams: RemoteSeams) =>
-  `[remote]\nenabled = ${enabled}\nhost_command = "C:\\\\fake\\\\Apollo\\\\sunshine.exe"\nmoonlight = ${JSON.stringify(seams.moonlight)}\npoll_ms = 100\n\n`;
+const remoteToml = (enabled: boolean, seams: RemoteSeams, lend?: boolean) =>
+  `[remote]\nenabled = ${enabled}\n${lend === undefined ? "" : `lend = ${lend}\n`}host_command = "C:\\\\fake\\\\Apollo\\\\sunshine.exe"\nmoonlight = ${JSON.stringify(seams.moonlight)}\npoll_ms = 100\n\n`;
 
 const rows = (d: { store: { audit: { list(o: { limit: number }): AuditEntry[] } } }, action: string) => d.store.audit.list({ limit: 200 }).filter((e) => e.action === action);
 
@@ -233,11 +233,11 @@ describe("remote desktop across nodes", () => {
     expect(hostB.clients.map((c) => c.name)).toEqual([]);
   }, 60_000);
 
-  test("a hands node's desktop is not switched from the primary", async () => {
+  test("a hands node's desktop its owner keeps is not switched from the primary", async () => {
     const seamsP = remoteSeams();
     const seamsS = remoteSeams();
     primary = await startPrimary({ toml: remoteToml(false, seamsP), daemon: { remote: seamsFor(seamsP) } });
-    secondary = await startSecondary(primary, { hands: true, gateRules: { "node:remote.enable": "allow" }, toml: remoteToml(false, seamsS), daemon: { remote: seamsFor(seamsS) } });
+    secondary = await startSecondary(primary, { hands: true, gateRules: { "node:remote.enable": "allow" }, toml: remoteToml(false, seamsS, false), daemon: { remote: seamsFor(seamsS) } });
     await linked(secondary);
     const desk = await client(primary.d, "desk-a");
     clients.push(desk);
@@ -246,7 +246,7 @@ describe("remote desktop across nodes", () => {
     expect(secondary.store.meta.get("remote_enabled")).toBeUndefined();
   }, 60_000);
 
-  test("a hands node its owner shares takes Retry from the primary, which brings its host up again and switches nothing", async () => {
+  test("a hands node its owner shares and keeps takes Retry from the primary, which brings its host up again and switches nothing", async () => {
     const hostB = await startFakeApollo();
     fakes.push(hostB);
     const seamsP = remoteSeams();
@@ -254,7 +254,7 @@ describe("remote desktop across nodes", () => {
     primary = await startPrimary({ toml: remoteToml(false, seamsP), daemon: { remote: seamsFor(seamsP) } });
     // shared by its owner, and its host down: unavailable
     hostB.down = true;
-    secondary = await startSecondary(primary, { hands: true, gateRules: { "node:remote.enable": "allow", "node:remote.disable": "allow" }, toml: remoteToml(true, seamsS), daemon: { remote: seamsFor(seamsS, hostB) } });
+    secondary = await startSecondary(primary, { hands: true, gateRules: { "node:remote.enable": "allow", "node:remote.disable": "allow" }, toml: remoteToml(true, seamsS, false), daemon: { remote: seamsFor(seamsS, hostB) } });
     await linked(secondary);
     await secondary.remote.ready();
     expect(secondary.remote.state().host.status).toBe("unavailable");
@@ -268,5 +268,31 @@ describe("remote desktop across nodes", () => {
     const off = await desk.call("remote.disable", { node: secondary.identity.id });
     expect("error" in off && off.error.message).toMatch(/joined as hands/);
     expect(secondary.remote.enabled).toBe(true);
+  }, 60_000);
+
+  test("a hands node lends its desktop by default: the primary switches its sharing on and off, as on one of the user's own; its door stays its owner's", async () => {
+    const hostB = await startFakeApollo();
+    fakes.push(hostB);
+    const seamsP = remoteSeams();
+    const seamsS = remoteSeams();
+    primary = await startPrimary({ toml: remoteToml(false, seamsP), daemon: { remote: seamsFor(seamsP) } });
+    secondary = await startSecondary(primary, { hands: true, gateRules: { "node:remote.enable": "allow", "node:remote.disable": "allow" }, toml: remoteToml(false, seamsS), daemon: { remote: seamsFor(seamsS, hostB) } });
+    await linked(secondary);
+    const id = secondary.identity.id;
+    // its row says so, for the apps' Share and Stop sharing
+    await waitFor(() => primary!.d.nodes.registry.get(id)?.capabilities.lendsDesktop === true, 10_000);
+    expect(primary.d.nodes.registry.get(id)?.hands).toBe(true);
+    const desk = await client(primary.d, "desk-a");
+    clients.push(desk);
+    const on = await desk.call("remote.enable", { node: id });
+    expect("error" in on ? on.error.message : on.result).toEqual({});
+    expect(secondary.store.meta.get("remote_enabled")).toBe("1");
+    await waitFor(() => secondary!.remote.state().host.status === "ready", 10_000);
+    await waitFor(() => primary!.d.remote.states().find((s) => s.node === id)?.host.status === "ready", 10_000);
+    const off = await desk.call("remote.disable", { node: id });
+    expect("error" in off ? off.error.message : off.result).toEqual({});
+    expect(secondary.remote.enabled).toBe(false);
+    const door = await desk.call("remote.door", { node: id, on: true });
+    expect("error" in door && door.error.message).toMatch(/its owner's to switch|no sign-in door/);
   }, 60_000);
 });

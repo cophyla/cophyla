@@ -123,7 +123,7 @@ describe("where a path is", () => {
 });
 
 describe("what a confined node serves", () => {
-  function server(t: ReturnType<typeof tree>, answerHere = false) {
+  function server(t: ReturnType<typeof tree>, answerHere = false, remote?: object) {
     const inside: Session = { id: newId("session"), node: NODE, harness: "claude", profile: newId("profile"), native: { id: "n", transport: "acp" }, origin: "user", cwd: join(t.shared, "src"), tags: [], status: "idle", startedAt: 1, lastActivity: 1 };
     const outside: Session = { ...inside, id: newId("session"), cwd: t.secret };
     const startedInside: Session = { ...inside, id: newId("session"), origin: "orchestrator" };
@@ -183,6 +183,7 @@ describe("what a confined node serves", () => {
       metricsSubscriber: "link:link-1",
       confine: () => confinement,
       answerHere: () => answerHere,
+      ...(remote ? { remote: remote as never } : {}),
       local: { session: (id) => sessions.get(id), workspace: (id) => workspaces.get(id), ask: (id) => asks.get(id) as never },
       tools: { source: (name) => (name === "mine" ? "editable" : "builtin"), risk: (name) => (name === "http.get" ? "network" : "read") },
       files: {
@@ -280,6 +281,33 @@ describe("what a confined node serves", () => {
     const t = tree();
     const { s, localAsk } = server(t, true);
     expect(await refused(s.serve("ask.answer", { id: localAsk.id, option: "a" }, 1))).toMatch(/answers its own asks/);
+  });
+
+  test("its desktop, lent with the folders unless its owner keeps it: shared, paired with and shown from the primary; its door its owner's either way", async () => {
+    for (const lends of [true, false]) {
+      const t = tree();
+      const switched: string[] = [];
+      const remote = {
+        lends,
+        enabled: false,
+        state: () => ({ viewers: [] }),
+        invite: () => (switched.push("invite"), { pin: "1234" }),
+        enable: () => void switched.push("enable"),
+        disable: async () => void switched.push("disable"),
+      };
+      const { s, ran } = server(t, false, remote);
+      let n = 0;
+      const call = (method: string, params: unknown) => s.serve(method, params, ++n);
+      const expected = lends ? "served" : /not its desktop/;
+      for (const method of ["remote.enable", "remote.invite", "remote.disable", "remote.screenshot"]) {
+        const outcome = await refused(call(method, { node: NODE }));
+        if (typeof expected === "string") expect(outcome).toBe(expected);
+        else expect(outcome).toMatch(expected);
+      }
+      expect(await refused(call("remote.door", { node: NODE, on: true }))).toMatch(/not its desktop/);
+      expect(switched).toEqual(lends ? ["enable", "invite", "disable"] : []);
+      expect(ran).toEqual(lends ? ["screenshot"] : []);
+    }
   });
 
   test("its terminals: one started inside is listed, opened, ended and read under; one starts inside alone, never through a junction or in the home", async () => {

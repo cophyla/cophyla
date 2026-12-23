@@ -105,6 +105,13 @@ export const NodeCapabilities = z.object({
    */
   confined: z.literal(true).optional(),
   /**
+   * Lent to the cluster (joined as hands, or `confined`), its desktop is the primary's apps' to
+   * share and reach too, as on one of the user's own machines (`[remote] lend`, on unless its
+   * owner keeps it). An older one, or one its owner keeps, refuses Share and Stop sharing from
+   * elsewhere, and a `confined` one shows no desktop.
+   */
+  lendsDesktop: z.literal(true).optional(),
+  /**
    * Its agent sessions have the `cophyla-agents` server, to list and message the cluster's;
    * `acceptInBypass`: its Claude sessions that run without prompts take another agent's
    * message without Claude's own hold (`agents.accept`).

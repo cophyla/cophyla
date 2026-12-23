@@ -481,7 +481,7 @@ export class Outbound {
       });
       this.subscribeUpward(peer);
       // What only changes on events goes up once now, so the primary's clients see it before the next change.
-      if (this.deps.remote && !this.confined()) void peer.notify("remote.state", this.deps.remote.state());
+      if (this.deps.remote && (!this.confined() || this.deps.remote.lends)) void peer.notify("remote.state", this.deps.remote.state());
       if (this.deps.direct) void peer.notify("direct.state", this.deps.direct.state());
       // a relayed link tries a data channel of its own shortly after the join
       if (sock.link && this.deps.direct) {
@@ -604,8 +604,9 @@ export class Outbound {
         return c.ask(params as Ask, this.sessionOf);
       case "workspace.state":
         return c.workspace(params as Workspace);
+      // its desktop goes up when it is lent with the folders ([remote] lend)
       case "remote.state":
-        return false;
+        return this.deps.remote?.lends === true;
       default:
         return true;
     }

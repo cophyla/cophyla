@@ -331,6 +331,11 @@ export class Remote {
     return kept === undefined ? this.config.enabled : kept === "1";
   }
 
+  /** Whether, lent to a cluster (as hands, or some folders alone), this desktop is the primary's apps' to share and reach too: `[remote] lend`. */
+  get lends(): boolean {
+    return this.config.lend;
+  }
+
   /** Shares this desktop: the host is brought up when it is off, or tried again when it is unavailable. */
   enable(): void {
     if (!this.enabled) this.log.info("desktop sharing switched on");

@@ -86,6 +86,8 @@ export function selfNode(
       brain: role === "primary",
       terminals,
       ...(confined ? { confined: true } : {}),
+      // lent to a cluster, its desktop is the primary's apps' to share and reach too, unless its owner keeps it
+      ...(config.remote.lend ? { lendsDesktop: true } : {}),
       ...(agents ? { agents: { ...agents } } : {}),
       ...(files ? { files: true } : {}),
       // a leader's message goes in as its user's words; a node that shares some folders alone takes it as another agent's

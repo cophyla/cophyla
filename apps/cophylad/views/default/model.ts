@@ -6045,8 +6045,8 @@ export function selectRemote(state: ViewState, node: Node): RemoteCard | undefin
   const away = !(client?.kind === "ui" && client.node === node.id);
   // an app of the machine's own: its daemon serves it
   const door = selectDoor(node, remote, client?.node === node.id);
-  // a machine lent as hands, seen from another: its owner switches its sharing there, and it refuses the switch from here; Retry switches nothing and is taken
-  const lent = node.hands === true && client?.node !== node.id;
+  // a machine lent as hands whose owner keeps its desktop (or too old to lend it), seen from another: its owner switches its sharing there, and it refuses the switch from here; Retry switches nothing and is taken
+  const lent = node.hands === true && client?.node !== node.id && node.capabilities.lendsDesktop !== true;
   const note = remoteNote(remote.host, { paired: off ? viewers.length : 0, ...(away ? { at: node.name } : {}), ...(remote.door ? { door: remote.door } : {}), ...(lent ? { lent: true } : {}) });
   // at its sign-in screen only the desktop is reached: no switch, no pairing, the ways in kept
   const at = node.door;
