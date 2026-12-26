@@ -563,16 +563,22 @@ export type LeaderSpeaker = z.infer<typeof LeaderSpeaker>;
 
 /** The most sessions a leader's group names; `all` names every one. */
 export const LEAD_TARGETS_MAX = 64;
+/** The most folders an agent leads. */
+export const LEAD_WORKSPACES_MAX = 16;
 
 /**
  * A leader: an agent session, or the chat, whose messages reach the sessions of its group as
  * the user's own words, and who answers their asks as the user. `targets` is the group:
  * `all`, every one of the user's own sessions now and later but the leader itself, or the
- * sessions named. The primary keeps them; only the user's clients change them.
+ * sessions named, none when it leads folders alone. `workspaces`, an agent's alone: the
+ * folders it leads, every session of the user's working in one, now and later, being in its
+ * group too, and an agent it starts there (`spawn_agent`) or ends (`close_agent`) one of its
+ * own. The primary keeps them; only the user's clients change them.
  */
 export const Leader = z.object({
   speaker: LeaderSpeaker,
-  targets: z.union([z.literal("all"), z.array(SessionId).min(1).max(LEAD_TARGETS_MAX)]),
+  targets: z.union([z.literal("all"), z.array(SessionId).max(LEAD_TARGETS_MAX)]),
+  workspaces: z.array(WorkspaceId).min(1).max(LEAD_WORKSPACES_MAX).optional(),
   since: Timestamp,
 });
 export type Leader = z.infer<typeof Leader>;
@@ -689,6 +695,13 @@ export const MachineListing = z.object({
   files: z.boolean(),
 });
 export type MachineListing = z.infer<typeof MachineListing>;
+
+/** A folder an agent leads, as list_agents tells it: the name spawn_agent takes, and the machine it is on. */
+export const LeadFolder = z.object({
+  name: z.string(),
+  machine: z.string(),
+});
+export type LeadFolder = z.infer<typeof LeadFolder>;
 
 /**
  * A sender's permission class, for the parity rule: `bypass` when it runs with no prompts,
@@ -2592,6 +2605,7 @@ export const entities = {
   AgentListing,
   AgentMode,
   MachineListing,
+  LeadFolder,
   Connection,
   ConnectionListing,
   ConnectionPeer,

@@ -11,7 +11,7 @@
 // architecture.md, "nodes" and "Topology".
 
 import { z } from "zod";
-import { Access, AgentListing, AgentMode, AgentRef, AudioCapabilities, Ask, ClientKind, ConnectionListing, Focus, GrantRole, GroupPhotoType, IceServer, MachineListing, Node, NodeRole, Session, TeammateListing, Terminal, Transfer, TransferReason, Workspace } from "./entities.ts";
+import { Access, AgentListing, AgentMode, AgentRef, AudioCapabilities, Ask, ClientKind, ConnectionListing, LeadFolder, Focus, GrantRole, GroupPhotoType, IceServer, MachineListing, Node, NodeRole, Session, TeammateListing, Terminal, Transfer, TransferReason, Workspace } from "./entities.ts";
 import { AgentMessageId, AskId, ClientId, ClusterId, ConnectionId, GrantId, GrantRef, GroupId, GroupPhotoId, NodeId, PortShareId, SessionId, TeammateId, Timestamp } from "./ids.ts";
 import { clientNotifications, clientRequests, clientSignals, DisplaySize, IceCandidate, PipeId, PortNumber, StreamTransport } from "./client.ts";
 import { Secret } from "./invite.ts";
@@ -369,7 +369,8 @@ export const nodeLinkRequests = {
    */
   "agent.list": {
     params: z.object({ caller: SessionId }),
-    result: z.object({ agents: z.array(AgentListing), connections: z.array(ConnectionListing).optional(), machines: z.array(MachineListing).optional(), teammates: z.array(TeammateListing).optional() }),
+    /** `folders`: the folders the caller leads, which an older primary leaves out. */
+    result: z.object({ agents: z.array(AgentListing), connections: z.array(ConnectionListing).optional(), machines: z.array(MachineListing).optional(), teammates: z.array(TeammateListing).optional(), folders: z.array(LeadFolder).optional() }),
   },
   /**
    * Secondary → primary, agent messaging: `caller`'s message to the agent `to` names (an
@@ -408,6 +409,16 @@ export const nodeLinkRequests = {
    */
   "agent.answer": {
     params: z.object({ caller: SessionId, ask: AskId, option: z.string().min(1).max(200), options: z.array(z.string().min(1).max(200)).max(32).optional(), text: z.string().max(16_000).optional() }),
+    result: z.object({ text: z.string(), isError: z.boolean().optional() }),
+  },
+  /**
+   * Secondary → primary: a leader of a folder's tool (`spawn_agent`, `close_agent`) called by
+   * `caller`, a live session of the secondary's, in `mode`. The leaders live on the primary,
+   * which starts the agent where the folder is, or ends one wherever it runs; the answer is
+   * the text the model reads. A primary older than this refuses the method.
+   */
+  "lead.tool": {
+    params: z.object({ caller: SessionId, mode: AgentMode, tool: z.enum(["spawn_agent", "close_agent"]), args: z.record(z.string(), z.unknown()) }),
     result: z.object({ text: z.string(), isError: z.boolean().optional() }),
   },
   /**

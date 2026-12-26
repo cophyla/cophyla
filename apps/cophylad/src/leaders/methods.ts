@@ -1,5 +1,5 @@
 // The leaders' client methods: a client lists them, makes a session or the chat a leader of a
-// group of the user's sessions or changes its group, and ends one (`lead.*`, `sessions:read`
+// group of the user's sessions (and a session a leader of folders) or changes its group, and ends one (`lead.*`, `sessions:read`
 // to list and `sessions:write` to change, refused to limited access by the filter tables, since
 // a leader speaks as the user anywhere). Clients alone: the brain reads them (`lead.list` on its
 // own table) and the agents' tools cannot reach them. The leaders are the primary's: a client
@@ -21,7 +21,7 @@ export function leaderMethods(deps: { leaders: () => Leaders | undefined }): Met
     "lead.list": { handler: () => ({ leaders: get().list() }) },
     "lead.set": {
       target: (p) => p.speaker,
-      handler: (p) => ({ leader: get().set(p.speaker, p.targets) }),
+      handler: (p) => ({ leader: get().set(p.speaker, p.targets, p.workspaces ?? []) }),
     },
     "lead.remove": {
       target: (p) => p.speaker,

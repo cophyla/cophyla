@@ -90,7 +90,7 @@ import { Guests } from "./nodes/guests.ts";
 import { Owners } from "./nodes/owners.ts";
 import { nodeServedTable } from "./nodes/served.ts";
 import { AgentMessages } from "./agentmsg/index.ts";
-import type { AgentFiles } from "./agentmsg/index.ts";
+import type { AgentFiles, AgentLeadOps } from "./agentmsg/index.ts";
 import { Remote } from "./remote/index.ts";
 import { startStreamListener } from "./remote/listener.ts";
 import type { RemoteDeps } from "./remote/index.ts";
@@ -1427,6 +1427,21 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
   const forwardHost = nodes.forwardHost;
   // Agent messaging: every agent session's `cophyla-agents` server, routed by the primary.
   const cluster = nodes;
+  // A workspace of this machine's, or of a linked node's as its mirror here has it: a folder an agent may lead.
+  const anyWorkspace = (id: string) => workspaces.get(id) ?? forwardHost.mirrorWorkspaces().find((w) => w.id === id);
+  // A leader of a folder starting an agent there, as the brain's start goes, and ending one, as the user's own stop does.
+  const leadOps: AgentLeadOps = {
+    workspace: anyWorkspace,
+    spawn: async ({ harness, workspace, prompt, mode }) => {
+      const params = { harness, workspace: workspace.id, prompt, ...(mode !== undefined ? { mode } : {}) };
+      if (workspace.node === identity.id) return { id: (await sessions.spawn(params, { profiles })).id };
+      return (await forwardHost.forward(workspace.node, "session.spawn", params, {})) as { id: string };
+    },
+    stop: async (s) => {
+      if (s.node === identity.id) await sessions.stopSession(s.id, { as: "user" });
+      else await forwardHost.forward(s.node, "session.stop", { id: s.id, as: "user" }, {});
+    },
+  };
   const agentMessages: AgentMessages = new AgentMessages({
     config: () => config.agent_messages,
     self: () => ({ id: identity.id, name: node().name }),
@@ -1470,6 +1485,7 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     talk: () => talkHere(),
     notes: () => (routesHere() ? notesLive : undefined),
     pins: () => (routesHere() ? pinsRef : undefined),
+    lead: () => (routesHere() ? leadOps : undefined),
     files: () => agentFiles,
     asks,
     ...(opts.transfers?.toolWaitMs !== undefined ? { toolWaitMs: opts.transfers.toolWaitMs } : {}),
@@ -1752,6 +1768,10 @@ export async function startDaemon(opts: DaemonOptions = {}): Promise<Daemon> {
     sessions: knownSessions,
     closedPinned: (id) => pinsRef?.closedOne(id),
     node: (id) => (id === identity.id ? node() : forwardHost.registryList().find((n) => n.id === id)),
+    workspace: (id) => {
+      const w = anyWorkspace(id);
+      return w ? { node: w.node, name: w.name } : undefined;
+    },
     legacyTyped: () => config.sessions.brain_sends === "typed",
   });
   leadersLive.start();

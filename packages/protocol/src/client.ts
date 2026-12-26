@@ -26,6 +26,7 @@ import {
   Leader,
   LeaderSpeaker,
   LEAD_TARGETS_MAX,
+  LEAD_WORKSPACES_MAX,
   Pin,
   PinsSettings,
   PIN_IDLE_MAX_MINUTES,
@@ -1604,9 +1605,18 @@ export const clientRequests = {
   /**
    * Makes `speaker` a leader of `targets`, or changes its group: `all`, every one of the user's
    * own sessions now and later but itself, or the sessions named. Only the user's own sessions,
-   * live ones, may lead or be led; never the chat as a target.
+   * live ones, may lead or be led; never the chat as a target. `workspaces`, for an agent: the
+   * folders it leads, every session working in one being in its group too, and where it may
+   * start agents and end them; with them, `targets` may name none. Absent, it leads no folder.
    */
-  "lead.set": { params: z.object({ speaker: LeaderSpeaker, targets: z.union([z.literal("all"), z.array(SessionId).min(1).max(LEAD_TARGETS_MAX)]) }), result: z.object({ leader: Leader }) },
+  "lead.set": {
+    params: z.object({
+      speaker: LeaderSpeaker,
+      targets: z.union([z.literal("all"), z.array(SessionId).max(LEAD_TARGETS_MAX)]),
+      workspaces: z.array(WorkspaceId).max(LEAD_WORKSPACES_MAX).optional(),
+    }),
+    result: z.object({ leader: Leader }),
+  },
   /** `speaker` leads no more: its messages reach its group as another agent's again. */
   "lead.remove": { params: z.object({ speaker: LeaderSpeaker }), result: Empty },
   /** The pinned agents: the user's sessions kept for the long term, closed or running. */

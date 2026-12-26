@@ -8,10 +8,10 @@
 
 import { describe, expect, test } from "bun:test";
 import { actionDefinition, AGENT_TOOLS, capabilityRequests, clientRequests, newId } from "@cophyla/protocol";
-import type { Access, Ask, Leader, NodeRecord, Session, SessionEvent } from "@cophyla/protocol";
+import type { Access, Ask, Leader, NodeRecord, Session, SessionEvent, Workspace } from "@cophyla/protocol";
 import { Focuses } from "../src/agentmsg/focus.ts";
 import { AgentMessages } from "../src/agentmsg/index.ts";
-import type { AgentCluster, AgentSessions, AgentTeammates } from "../src/agentmsg/index.ts";
+import type { AgentCluster, AgentLeadOps, AgentSessions, AgentTeammates } from "../src/agentmsg/index.ts";
 import { Bus } from "../src/bus.ts";
 import { BACKUP_EXCLUDED_KV_NS } from "../src/cloud/backup.ts";
 import { Config } from "../src/config/schema.ts";
@@ -82,7 +82,7 @@ function store(): Store {
 
 // --- the store ---------------------------------------------------------------------------------
 
-function leadersRig(opts: { sessions: Session[]; nodes?: NodeRecord[]; legacy?: boolean; routes?: boolean; now?: () => number }) {
+function leadersRig(opts: { sessions: Session[]; nodes?: NodeRecord[]; legacy?: boolean; routes?: boolean; now?: () => number; workspaces?: Workspace[] }) {
   const st = store();
   const bus = new Bus();
   const states: Leader[][] = [];
@@ -94,6 +94,10 @@ function leadersRig(opts: { sessions: Session[]; nodes?: NodeRecord[]; legacy?: 
     routes: () => opts.routes ?? true,
     sessions: () => opts.sessions,
     node: (id) => (id === DESK ? SELF : opts.nodes?.find((n) => n.id === id)),
+    workspace: (id) => {
+      const w = opts.workspaces?.find((x) => x.id === id);
+      return w ? { node: w.node, name: w.name } : undefined;
+    },
     legacyTyped: () => opts.legacy ?? false,
     ...(opts.now ? { now: opts.now } : {}),
   });
@@ -282,7 +286,7 @@ interface Sent {
   opts: SendOptions;
 }
 
-function routerRig(opts: { local: Session[]; mirror?: Session[]; nodes?: NodeRecord[]; bypass?: Record<string, boolean>; linked?: Set<string>; toml?: string; teammates?: AgentTeammates; grants?: Record<string, Access>; landMs?: number }) {
+function routerRig(opts: { local: Session[]; mirror?: Session[]; nodes?: NodeRecord[]; bypass?: Record<string, boolean>; linked?: Set<string>; toml?: string; teammates?: AgentTeammates; grants?: Record<string, Access>; landMs?: number; workspaces?: Workspace[]; toolWaitMs?: number }) {
   const config = Config.parse(Bun.TOML.parse(opts.toml ?? ""));
   const st = store();
   const bus = new Bus();
@@ -328,7 +332,36 @@ function routerRig(opts: { local: Session[]; mirror?: Session[]; nodes?: NodeRec
     grant: (id) => (opts.grants?.[id] ? { access: opts.grants[id]! } : undefined),
     mirrorAsk: (id) => mirrorAsks.get(id),
   };
-  const leaders = new Leaders({ store: st, bus, log: silentLogger, routes: () => true, sessions: all, node: (id) => (id === DESK ? SELF : opts.nodes?.find((n) => n.id === id)) });
+  const findWorkspace = (id: string) => opts.workspaces?.find((w) => w.id === id);
+  const leaders = new Leaders({
+    store: st,
+    bus,
+    log: silentLogger,
+    routes: () => true,
+    sessions: all,
+    node: (id) => (id === DESK ? SELF : opts.nodes?.find((n) => n.id === id)),
+    workspace: (id) => {
+      const w = findWorkspace(id);
+      return w ? { node: w.node, name: w.name } : undefined;
+    },
+  });
+  // a leader of a folder's starts and stops: a started agent is a session of the folder's machine at once
+  const spawned: { harness: string; workspace: string; prompt: string; mode?: string; session: string }[] = [];
+  const stopped: string[] = [];
+  const lead: AgentLeadOps = {
+    workspace: findWorkspace,
+    spawn: async ({ harness, workspace, prompt, mode }) => {
+      const s = sess(harness, workspace.path, { node: workspace.node, workspace: workspace.id, origin: "orchestrator", status: "busy" });
+      (workspace.node === DESK ? opts.local : (opts.mirror ??= [])).push(s);
+      spawned.push({ harness, workspace: workspace.id, prompt, ...(mode ? { mode } : {}), session: s.id });
+      return { id: s.id };
+    },
+    stop: async (s) => {
+      stopped.push(s.id);
+      const row = all().find((x) => x.id === s.id);
+      if (row) row.status = "ended";
+    },
+  };
   const focus = new Focuses({
     store: st,
     bus,
@@ -363,8 +396,10 @@ function routerRig(opts: { local: Session[]; mirror?: Session[]; nodes?: NodeRec
     leaders: () => leaders,
     reports: () => reports,
     focus: () => focus,
+    lead: () => lead,
     asks,
     ...(opts.teammates ? { teammates: () => opts.teammates } : {}),
+    ...(opts.toolWaitMs !== undefined ? { toolWaitMs: opts.toolWaitMs } : {}),
   });
   const call = async (caller: Session, tool: string, args: Record<string, unknown>) => {
     const answer = (await router.mcp({ harness: caller.harness, ...(caller.native.pid ? { ppid: caller.native.pid } : {}) }, { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: tool, arguments: args, ...(caller.harness === "codex" ? { _meta: { threadId: caller.native.id } } : {}) } })) as { result: { content: { text: string }[]; isError?: boolean } };
@@ -372,7 +407,7 @@ function routerRig(opts: { local: Session[]; mirror?: Session[]; nodes?: NodeRec
   };
   let seq = 0;
   const event = (session: string, kind: SessionEvent["kind"], payload: Record<string, unknown>) => bus.emit("session.event", { session, seq: seq++, at: 0, kind, payload });
-  return { router, asks, store: st, bus, leaders, focus, reports, sent, forwarded, mirrorAsks, call, event };
+  return { router, asks, store: st, bus, leaders, focus, reports, sent, forwarded, mirrorAsks, call, event, spawned, stopped };
 }
 
 /** A session with a pid, so a tool call is known to come from it. */
@@ -761,3 +796,177 @@ describe("what a led session does next", () => {
   });
 });
 
+
+// --- leaders of folders --------------------------------------------------------------------------
+
+function ws(name: string, path: string, node = DESK): Workspace {
+  return { id: newId("workspace"), node, path, name, origin: "discovered", tags: [], lastActivity: 0 };
+}
+
+describe("a leader of a folder", () => {
+  test("leads every session of the user's working in it, now and later, as the client set it; never the chat, an unknown folder or a lent one", () => {
+    const api = ws("api", "C:/code/api");
+    const web = ws("web", "C:/code/web");
+    const shared = ws("shared", "C:/them/shared", LENT);
+    const lead = sess("claude", "C:/code/api", { workspace: api.id });
+    const inApi = sess("codex", "C:/code/api/src", { workspace: api.id });
+    const inWeb = sess("claude", "C:/code/web", { workspace: web.id });
+    const sessions = [lead, inApi, inWeb];
+    const r = leadersRig({ sessions, workspaces: [api, web, shared], nodes: [nodeRow(LENT, "Bob's laptop", { hands: true, scope: { kind: "workspaces", paths: ["C:/them/shared"] } })] });
+    const methods = leaderMethods({ leaders: () => r.leaders }) as Record<string, { handler: (p: unknown) => unknown }>;
+    const made = methods["lead.set"]!.handler({ speaker: lead.id, targets: [], workspaces: [api.id] }) as { leader: Leader };
+    expect(made.leader).toMatchObject({ speaker: lead.id, targets: [], workspaces: [api.id] });
+    expect(r.states.at(-1)![0]!.workspaces).toEqual([api.id]);
+    expect(r.leaders.folders(lead.id)).toEqual([api.id]);
+    expect(r.leaders.leads(lead.id, inApi.id)).toBe(true);
+    expect(r.leaders.inFolder(lead.id, inApi.id)).toBe(true);
+    expect(r.leaders.leads(lead.id, inWeb.id)).toBe(false);
+    // never itself, though it works there too
+    expect(r.leaders.leads(lead.id, lead.id)).toBe(false);
+    expect(r.leaders.inFolder(lead.id, lead.id)).toBe(false);
+    // one that comes later is led as it starts
+    const later = sess("claude", "C:/code/api", { workspace: api.id });
+    sessions.push(later);
+    expect(r.leaders.leadersOf(later.id)).toEqual([lead.id]);
+    // a session named and a folder together; the named one is led, not in the folder
+    r.leaders.set(lead.id, [inWeb.id], [api.id]);
+    expect(r.leaders.leads(lead.id, inWeb.id)).toBe(true);
+    expect(r.leaders.inFolder(lead.id, inWeb.id)).toBe(false);
+    // the refusals
+    expect(failure(() => r.leaders.set("chat", "all", [api.id]))).toMatchObject({ code: "invalid", message: expect.stringContaining("not a folder") });
+    expect(failure(() => r.leaders.set(lead.id, [], ["ws_01ARZ3NDEKTSV4RRFFQ69G5FC9"]))).toMatchObject({ code: "invalid", message: expect.stringContaining("no folder") });
+    expect(failure(() => r.leaders.set(lead.id, [], [shared.id]))).toMatchObject({ code: "invalid", message: expect.stringContaining("lent to another person's cluster") });
+    expect(failure(() => r.leaders.set(lead.id, []))).toMatchObject({ code: "invalid", message: expect.stringContaining("or a folder") });
+    // set again without folders: it leads none
+    r.leaders.set(lead.id, [inWeb.id]);
+    expect(r.leaders.folders(lead.id)).toEqual([]);
+    expect(r.leaders.get(lead.id)).toEqual({ speaker: lead.id, targets: [inWeb.id], since: made.leader.since });
+  });
+
+  test("keeps its folders when the sessions it named went a week ago", () => {
+    const api = ws("api", "C:/code/api");
+    let now = 10_000;
+    const lead = sess("claude", "C:/code/api", { workspace: api.id });
+    const gone = sess("codex", "C:/code/web", { status: "ended", endedAt: 9_000 });
+    const sessions = [lead, sess("codex", "C:/code/x")];
+    const r = leadersRig({ sessions, workspaces: [api], now: () => now });
+    sessions.push({ ...gone, status: "idle" });
+    r.leaders.set(lead.id, [gone.id], [api.id]);
+    sessions.pop();
+    r.leaders.sweep();
+    now += PRUNE_MS + 1;
+    r.leaders.sweep();
+    expect(r.leaders.get(lead.id)).toMatchObject({ targets: [], workspaces: [api.id] });
+  });
+
+  test("starts an agent there with spawn_agent: its own kind, the prompt as its first message, gated as agent.spawn, led and watched", async () => {
+    const api = ws("api", "C:/code/api");
+    const lead = withPid(sess("claude", "C:/code/api", { workspace: api.id }));
+    const r = routerRig({ local: [lead], workspaces: [api] });
+    // not a leader of a folder yet
+    const refused = await r.call(lead, "spawn_agent", { prompt: "Write the tests." });
+    expect(refused).toEqual({ text: "Not started: you lead no folder: your user makes you the leader of one from Lead in Cophyla, and only then do you start agents.", isError: true });
+    expect(r.spawned).toEqual([]);
+    r.leaders.set(lead.id, [], [api.id]);
+    const a = await r.call(lead, "spawn_agent", { prompt: "Write the tests for the login page." });
+    expect(a.isError).toBeUndefined();
+    expect(r.spawned).toEqual([{ harness: "claude", workspace: api.id, prompt: "Write the tests for the login page.", session: expect.stringMatching(/^sess_/) }]);
+    const started = r.spawned[0]!.session;
+    expect(a.text).toMatch(/^Started api-claude\S*, a Claude Code agent, in api on Desk, with your prompt as its first message \(pmsg_\w+\)\. You lead it/);
+    const row = r.store.audit.list({ limit: 10 }).find((e) => e.action === "agent.spawn")!;
+    expect(row.principal).toEqual({ kind: "harness", session: lead.id });
+    expect(row.target).toBe(api.id);
+    expect(row.args).toMatchObject({ folder: "api", harness: "claude", prompt: "Write the tests for the login page." });
+    expect(r.leaders.leads(lead.id, started)).toBe(true);
+    expect(r.reports.list()).toEqual([{ leader: lead.id, target: started, refs: [expect.stringMatching(/^spawn:pmsg_/)] }]);
+    // its last words reach the leader once it settles, answering the start
+    const before = r.sent.length;
+    r.event(started, "status", { status: "idle", lastAssistantMessage: "Wrote 6 tests; all pass." });
+    await waitFor(() => r.sent.slice(before).some((x) => x.id === lead.id), 2000);
+    const told = r.sent.slice(before).find((x) => x.id === lead.id)!;
+    expect(told.text).toBe("Wrote 6 tests; all pass.");
+    expect(told.opts).toMatchObject({ from: "agent", agent: { from: { session: started }, replyTo: expect.stringMatching(/^pmsg_/) } });
+    expect(r.reports.list()).toEqual([]);
+    // list_agents says which folders it leads
+    const listed = await r.call(lead, "list_agents", {});
+    expect(listed.text).toContain("Folders you lead: every agent of your user's working in one is led by you, now and later.");
+    expect(listed.text).toContain("- api (on Desk)");
+  });
+
+  test("names the folder when it leads several, takes the kind and mode asked, and refuses what does not fit", async () => {
+    const api = ws("api", "C:/code/api");
+    const web = ws("web", "C:/code/web", LAPTOP);
+    const lead = withPid(sess("claude", "C:/code/api", { workspace: api.id }));
+    const r = routerRig({ local: [lead], workspaces: [api, web], nodes: [nodeRow(LAPTOP, "Laptop")], linked: new Set([LAPTOP]), bypass: { [lead.id]: true }, toml: '[gate.policy.harness]\nexec = "ask"\n' });
+    r.leaders.set(lead.id, [], [api.id, web.id]);
+    expect(await r.call(lead, "spawn_agent", { prompt: "x" })).toEqual({ text: "Not started: you lead 2 folders: name one in folder (api, web).", isError: true });
+    expect(await r.call(lead, "spawn_agent", { prompt: "x", folder: "docs" })).toEqual({ text: "Not started: you do not lead a folder docs: the ones you lead are api, web.", isError: true });
+    expect((await r.call(lead, "spawn_agent", { prompt: "x", harness: "codex", mode: "plan" })).text).toBe("Not started: a Codex agent starts in default or bypassPermissions mode.");
+    expect((await r.call(lead, "spawn_agent", { prompt: "  " })).text).toContain("spawn_agent needs prompt");
+    expect((await r.call(lead, "spawn_agent", { prompt: "x", harness: "muse" })).text).toContain("harness is claude or codex");
+    const a = await r.call(lead, "spawn_agent", { prompt: "Fix the build.", folder: "WEB", harness: "codex", mode: "bypassPermissions" });
+    expect(a.text).toMatch(/^Started web-codex\S*, a Codex agent, in web on Laptop in bypass permissions mode/);
+    expect(r.spawned.at(-1)).toMatchObject({ harness: "codex", workspace: web.id, mode: "bypassPermissions" });
+    // a leader that runs without prompts starts one that asks nothing, as built in, where the user's policy asks
+    expect(r.store.audit.list({ limit: 10 }).find((e) => e.action === "agent.spawn")!.decision).toBe("allow");
+    expect(r.asks.listOpen()).toEqual([]);
+    // a folder on a machine that is offline
+    const offline = routerRig({ local: [lead], workspaces: [api, web], nodes: [nodeRow(LAPTOP, "Laptop")] });
+    offline.leaders.set(lead.id, [], [web.id]);
+    expect(await offline.call(lead, "spawn_agent", { prompt: "x" })).toEqual({ text: "Not started: Laptop is offline.", isError: true });
+  });
+
+  test("a start that asks nothing, from a leader that asks itself, falls to the class: an ask where the user's policy asks", async () => {
+    const api = ws("api", "C:/code/api");
+    const lead = withPid(sess("claude", "C:/code/api", { workspace: api.id }));
+    const r = routerRig({ local: [lead], workspaces: [api], toml: '[gate.policy.harness]\nexec = "ask"\n', toolWaitMs: 50 });
+    r.leaders.set(lead.id, [], [api.id]);
+    // asking before each edit is the leader's own to start, as built in
+    expect((await r.call(lead, "spawn_agent", { prompt: "Read the code." })).text).toMatch(/^Started /);
+    const a = await r.call(lead, "spawn_agent", { prompt: "Rewrite it all.", mode: "bypassPermissions" });
+    expect(a.text).toBe("Starting a Claude Code agent in api on Desk takes a while: you are told when it is up, or why it is not.");
+    const ask = r.asks.listOpen()[0]!;
+    expect(ask.title).toBe("Let api-claude start a Claude Code agent in api in bypass permissions mode?");
+    expect(r.spawned).toHaveLength(1);
+    const before = r.sent.length;
+    r.asks.answer(ask.id, { option: "allow" }, { kind: "user", client: "cli_01ARZ3NDEKTSV4RRFFQ69G5FB7" });
+    await waitFor(() => r.sent.slice(before).some((x) => x.id === lead.id), 2000);
+    expect(r.spawned).toHaveLength(2);
+    expect(r.sent.slice(before).find((x) => x.id === lead.id)!.text).toMatch(/^Started .* in bypass permissions mode/);
+  });
+
+  test("ends an agent working there with close_agent, gated as agent.close; never one outside, nor itself", async () => {
+    const api = ws("api", "C:/code/api");
+    const web = ws("web", "C:/code/web");
+    const lead = withPid(sess("claude", "C:/code/api", { workspace: api.id }));
+    const worker = sess("codex", "C:/code/api", { workspace: api.id });
+    const other = sess("codex", "C:/code/web", { workspace: web.id });
+    const r = routerRig({ local: [lead, worker, other], workspaces: [api, web] });
+    // not a leader of a folder: refused, though it leads the session by name
+    r.leaders.set(lead.id, [worker.id]);
+    expect(await r.call(lead, "close_agent", { to: "api-codex" })).toEqual({ text: "Not closed: api-codex does not work in a folder you lead, so it is your user's to end.", isError: true });
+    r.leaders.set(lead.id, "all", [api.id]);
+    expect(await r.call(lead, "close_agent", { to: "web-codex" })).toEqual({ text: "Not closed: web-codex does not work in a folder you lead, so it is your user's to end.", isError: true });
+    expect((await r.call(lead, "close_agent", { to: "api-claude" })).text).toContain("that is this session");
+    expect((await r.call(lead, "close_agent", { to: "nobody" })).isError).toBe(true);
+    expect(r.stopped).toEqual([]);
+    expect(await r.call(lead, "close_agent", { to: "api-codex" })).toEqual({ text: "Closed api-codex. Its conversation is kept: your user can reopen it." });
+    expect(r.stopped).toEqual([worker.id]);
+    const row = r.store.audit.list({ limit: 10 }).find((e) => e.action === "agent.close")!;
+    expect(row.principal).toEqual({ kind: "harness", session: lead.id });
+    expect(row.target).toBe(worker.id);
+  });
+
+  test("from a secondary's session comes up the link as lead.tool, checked against the node that asked", async () => {
+    const api = ws("api", "C:/code/api");
+    const lead = sess("claude", "C:/code/api", { node: LAPTOP, workspace: api.id });
+    const r = routerRig({ local: [], mirror: [lead], workspaces: [api], nodes: [nodeRow(LAPTOP, "Laptop")], linked: new Set([LAPTOP]), grants: { grt_1: { scopes: [], messages: "send" }, grt_2: { scopes: [], messages: "reply" } } });
+    r.leaders.set(lead.id, [], [api.id]);
+    const a = (await r.router.upwardRequest({ id: LAPTOP, grant: "grt_1" }, "lead.tool", { caller: lead.id, mode: "prompting", tool: "spawn_agent", args: { prompt: "Go." } })) as { text: string };
+    expect(a.text).toMatch(/^Started /);
+    expect(r.spawned).toHaveLength(1);
+    // a machine whose access lets its sessions start no conversation starts no agent
+    expect(await r.router.upwardRequest({ id: LAPTOP, grant: "grt_2" }, "lead.tool", { caller: lead.id, mode: "prompting", tool: "spawn_agent", args: { prompt: "Go." } })).toMatchObject({ isError: true, text: expect.stringContaining("start no conversations") });
+    await expect(r.router.upwardRequest({ id: OLD, grant: "grt_1" }, "lead.tool", { caller: lead.id, mode: "prompting", tool: "spawn_agent", args: { prompt: "Go." } })).rejects.toMatchObject({ code: "denied" });
+  });
+});

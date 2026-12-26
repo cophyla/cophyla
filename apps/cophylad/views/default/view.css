@@ -11369,10 +11369,16 @@ button:disabled {
 }
 
 .lead-every-check,
+.lead-folder-check,
 .lead-check {
   flex: none;
   margin: 0;
   accent-color: var(--cophyla);
+}
+
+/* The folders an agent may lead: their words wrap, saying what leading one means. */
+.lead-folder .agent-pick-words {
+  white-space: normal;
 }
 
 /* Every agent picked: the list shows them all held, dimmer. */

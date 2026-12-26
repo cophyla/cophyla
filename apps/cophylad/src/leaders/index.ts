@@ -2,7 +2,9 @@
 // sessions (`all`, every one now and later but itself, or the ones named). A leader's message
 // to one of its group reaches it as the user's own words, typed into a Claude session in a
 // tether terminal, and the leader answers its asks as the user (`answer_ask`). Agents outside a
-// leader's group are messaged as ever, as another agent's words.
+// leader's group are messaged as ever, as another agent's words. An agent may lead folders too
+// (`workspaces`): every session of the user's working in one, now and later, is in its group,
+// and it starts agents there and ends them (`spawn_agent`, `close_agent`, in agentmsg).
 //
 // The primary keeps them, one kv row per leader in `leaders`, replicated to the backups like the
 // groups and focus, never the brain's to read or write and never in the cloud backup. Only the
@@ -15,6 +17,7 @@
 // `[sessions].brain_sends` says `typed` becomes the chat leading every agent.
 
 import { RpcError } from "@cophyla/protocol";
+import { LEAD_WORKSPACES_MAX } from "@cophyla/protocol";
 import type { Leader, LeaderSpeaker, NodeCapabilities, NodeScope, Session } from "@cophyla/protocol";
 import type { Bus } from "../bus.ts";
 import { LEADERS_KV_NS } from "../grants/namespaces.ts";
@@ -52,10 +55,17 @@ export interface LeadersDeps {
   closedPinned?: (id: string) => Session | undefined;
   /** A node's row, this one's own included. */
   node: (id: string) => LeadNode | undefined;
+  /** A workspace this node or a linked one has, with the node it is on: a folder an agent may lead. */
+  workspace?: (id: string) => { node: string; name: string } | undefined;
   /** Whether the config's retired `[sessions].brain_sends` says `typed`, read once to migrate. */
   legacyTyped?: () => boolean;
   now?: () => number;
   sweepMs?: number;
+}
+
+/** A leader as the clients and the brain read it: its row without the notes of what went. */
+function leaderOf(r: LeaderRow): Leader {
+  return { speaker: r.speaker, targets: r.targets, ...(r.workspaces && r.workspaces.length > 0 ? { workspaces: r.workspaces } : {}), since: r.since };
 }
 
 /** A workspace node: hands, lending folders of another person's machine. Its sessions are no one's to lead. */
@@ -119,7 +129,7 @@ export class Leaders {
   list(): Leader[] {
     if (!this.deps.routes()) return [];
     return this.rows()
-      .map(({ speaker, targets, since }) => ({ speaker, targets, since }))
+      .map(leaderOf)
       .sort((a, b) => (a.speaker === "chat" ? -1 : b.speaker === "chat" ? 1 : a.since - b.since || (a.speaker < b.speaker ? -1 : 1)));
   }
 
@@ -127,7 +137,21 @@ export class Leaders {
   get(speaker: string): Leader | undefined {
     if (!this.deps.routes()) return undefined;
     const r = this.row(speaker);
-    return r ? { speaker: r.speaker, targets: r.targets, since: r.since } : undefined;
+    return r ? leaderOf(r) : undefined;
+  }
+
+  /** The folders `speaker` leads, by workspace id: none for the chat, or an agent that leads sessions alone. */
+  folders(speaker: string): string[] {
+    return this.get(speaker)?.workspaces ?? [];
+  }
+
+  /** Whether `target` works in a folder `speaker` leads: one of the user's own sessions, never the leader itself. */
+  inFolder(speaker: string, target: string): boolean {
+    if (speaker === target) return false;
+    const folders = this.folders(speaker);
+    if (folders.length === 0) return false;
+    const s = this.known(target);
+    return this.own(s) && s.workspace !== undefined && folders.includes(s.workspace);
   }
 
   // --- who leads whom --------------------------------------------------------------------------
@@ -143,14 +167,15 @@ export class Leaders {
 
   /**
    * Whether `speaker` leads `target`: the user made it a leader of a group `target` is in.
-   * `all` takes every one of the user's own sessions but the leader itself.
+   * `all` takes every one of the user's own sessions but the leader itself, and a folder it
+   * leads every one working there.
    */
   leads(speaker: string, target: string): boolean {
     if (speaker === target || target === "chat") return false;
     const r = this.get(speaker);
     if (!r) return false;
     if (r.targets === "all") return this.own(this.known(target));
-    return r.targets.includes(target);
+    return r.targets.includes(target) || this.inFolder(speaker, target);
   }
 
   /** The leaders of `target`: the chat, and the agent sessions, whose words reach it as the user's. */
@@ -195,20 +220,29 @@ export class Leaders {
   }
 
   /**
-   * Makes `speaker` a leader of `targets`, or changes its group: the user's word, from a client.
-   * Only the user's own live sessions lead or are led, never the chat as a target, never the
-   * leader itself, never a session cophylad cannot type into.
+   * Makes `speaker` a leader of `targets`, and of the folders `workspaces` names, or changes its
+   * group: the user's word, from a client. Only the user's own live sessions lead or are led,
+   * never the chat as a target, never the leader itself, never a session cophylad cannot type
+   * into. Only an agent leads a folder: one of a machine of the user's, never one lent to
+   * another person's cluster.
    */
-  set(speaker: LeaderSpeaker, targets: "all" | string[]): Leader {
+  set(speaker: LeaderSpeaker, targets: "all" | string[], workspaces: string[] = []): Leader {
     if (!this.deps.routes()) throw new RpcError("unavailable", "the leaders are kept by the primary");
     if (speaker !== "chat") {
       const why = this.refuse(speaker, "leader");
       if (why) throw new RpcError("invalid", `${why}: it cannot lead`);
     }
+    const folders = [...new Set(workspaces)];
+    if (folders.length > 0 && speaker === "chat") throw new RpcError("invalid", "the chat leads every agent or the ones named, not a folder");
+    if (folders.length > LEAD_WORKSPACES_MAX) throw new RpcError("invalid", `an agent leads at most ${LEAD_WORKSPACES_MAX} folders`);
+    for (const id of folders) {
+      const why = this.refuseFolder(id);
+      if (why) throw new RpcError("invalid", `${why}: it cannot be led`);
+    }
     let group: "all" | string[] = "all";
     if (targets !== "all") {
       group = [...new Set(targets)];
-      if (group.length === 0) throw new RpcError("invalid", "a leader leads every agent or at least one");
+      if (group.length === 0 && folders.length === 0) throw new RpcError("invalid", "a leader leads every agent, at least one, or a folder");
       for (const id of group) {
         if (id === speaker) throw new RpcError("invalid", "a leader does not lead itself");
         const why = this.refuse(id, "target");
@@ -216,11 +250,19 @@ export class Leaders {
       }
     }
     const prev = this.row(speaker);
-    const row: LeaderRow = { speaker, targets: group, since: prev?.since ?? this.now() };
+    const row: LeaderRow = { speaker, targets: group, ...(folders.length > 0 ? { workspaces: folders } : {}), since: prev?.since ?? this.now() };
     this.put(row);
-    this.log.info("a leader set", { speaker, targets: group === "all" ? "all" : group.length });
+    this.log.info("a leader set", { speaker, targets: group === "all" ? "all" : group.length, ...(folders.length > 0 ? { folders: folders.length } : {}) });
     this.changed();
-    return { speaker: row.speaker, targets: row.targets, since: row.since };
+    return leaderOf(row);
+  }
+
+  /** Why a folder may not be led, or undefined when it may: a workspace known here, on a machine of the user's own. */
+  private refuseFolder(id: string): string | undefined {
+    const w = this.deps.workspace?.(id);
+    if (!w) return `no folder ${id} is known`;
+    if (lent(this.deps.node(w.node))) return `${w.name} is a folder lent to another person's cluster`;
+    return undefined;
   }
 
   /** `speaker` leads no one any more; false when it led no one. */
@@ -279,14 +321,14 @@ export class Leaders {
           for (const id of targets) if (!kept.includes(id)) delete gone[id];
           this.log.info("sessions that ended a week ago left a leader's group", { speaker: row.speaker, left: targets.length - kept.length });
           pruned = true;
-          if (kept.length === 0) {
+          if (kept.length === 0 && (row.workspaces ?? []).length === 0) {
             this.deps.store.kv.delete(LEADERS_KV_NS, row.speaker);
             continue;
           }
           targets = kept;
         }
       }
-      const next: LeaderRow = { speaker: row.speaker, targets, since: row.since, ...(Object.keys(gone).length > 0 ? { gone } : {}) };
+      const next: LeaderRow = { speaker: row.speaker, targets, ...(row.workspaces && row.workspaces.length > 0 ? { workspaces: row.workspaces } : {}), since: row.since, ...(Object.keys(gone).length > 0 ? { gone } : {}) };
       if (JSON.stringify(next) !== JSON.stringify(row)) this.put(next);
     }
     if (pruned) this.changed();

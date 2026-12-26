@@ -169,6 +169,7 @@
       "params": [{ "caller": "sess_01ARZ3NDEKTSV4RRFFQ69G5FB1" }],
       "results": [
         { "agents": [] },
+        { "agents": [], "folders": [{ "name": "api", "machine": "Desk" }] },
         {
           "agents": [
             { "session": "sess_01ARZ3NDEKTSV4RRFFQ69G5FB2", "alias": "web-review", "harness": "claude", "node": "node_01ARZ3NDEKTSV4RRFFQ69G5FAV", "nodeName": "Desk", "folder": "web", "status": "idle", "intent": "Review the login page change" },
@@ -203,6 +204,13 @@
         { "caller": "sess_01ARZ3NDEKTSV4RRFFQ69G5FB1", "ask": "ask_01ARZ3NDEKTSV4RRFFQ69G5FB7", "option": "a", "options": ["a", "c"] }
       ],
       "results": [{ "text": "Answered ask_01ARZ3NDEKTSV4RRFFQ69G5FB7 in web-review as your user: Allow." }, { "text": "Not answered: you do not lead web-review.", "isError": true }]
+    },
+    "lead.tool": {
+      "params": [
+        { "caller": "sess_01ARZ3NDEKTSV4RRFFQ69G5FB1", "mode": "prompting", "tool": "spawn_agent", "args": { "prompt": "Write the tests for the login page.", "harness": "claude" } },
+        { "caller": "sess_01ARZ3NDEKTSV4RRFFQ69G5FB1", "mode": "bypass", "tool": "close_agent", "args": { "to": "web-review" } }
+      ],
+      "results": [{ "text": "Closed web-review. Its conversation is kept: your user can reopen it." }, { "text": "Not started: you lead no folder.", "isError": true }]
     },
     "connection.tool": {
       "params": [

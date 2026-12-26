@@ -8019,10 +8019,10 @@ export function canLead(state: Pick<ViewState, "leadOn" | "scopes" | "sessions" 
   return s !== undefined && leadable(state, s);
 }
 
-/** Whether `leader` leads `s`, as the node decides it: named in its group, or with `all` any session it may lead but itself. */
+/** Whether `leader` leads `s`, as the node decides it: named in its group, working in a folder it leads, or with `all` any session it may lead but itself. */
 export function leadsSession(state: Pick<ViewState, "nodes">, leader: Leader, s: Session): boolean {
   if (leader.speaker === s.id || !leadable(state, s)) return false;
-  return leader.targets === "all" || leader.targets.includes(s.id);
+  return leader.targets === "all" || leader.targets.includes(s.id) || (s.workspace !== undefined && (leader.workspaces ?? []).includes(s.workspace));
 }
 
 /**
@@ -8050,16 +8050,30 @@ export interface LeadChip {
   title: string;
 }
 
-/** A leader's chip: how many sessions it leads, or every agent, with their names in its hover; none while it leads no one. */
-export function leaderChip(state: Pick<ViewState, "leaders" | "sessions">, speaker: string): LeadChip | undefined {
+/** A folder as the lead controls name it: its workspace's name, with its machine's when it is another node's; undefined for one not known here. */
+export function leadFolderName(state: Pick<ViewState, "workspaces" | "nodes" | "node">, id: string): string | undefined {
+  const w = state.workspaces.get(id);
+  if (!w) return undefined;
+  const machine = w.node !== state.node ? state.nodes.get(w.node)?.name : undefined;
+  return machine ? `${w.name} on ${machine}` : w.name;
+}
+
+/** A leader's chip: how many sessions it leads, or every agent, and the folders it leads, with their names in its hover; none while it leads no one. */
+export function leaderChip(state: Pick<ViewState, "leaders" | "sessions" | "workspaces" | "nodes" | "node">, speaker: string): LeadChip | undefined {
   const l = state.leaders.get(speaker);
   if (!l) return undefined;
   const as = "its messages reach them as your own words, and it may answer their questions as you";
-  if (l.targets === "all") return { text: "Leads every agent", title: `Leads every agent of yours, now and later: ${as}.` };
+  const folderIds = l.workspaces ?? [];
+  const folderNames = folderIds.map((id) => leadFolderName(state, id) ?? "a folder not known here");
+  const folders = folderNames.length > 0 ? `every agent in ${folderNames.join(", ")}, now and later, where it starts and closes agents` : "";
+  if (l.targets === "all") return { text: "Leads every agent", title: `Leads every agent of yours, now and later${folders ? `, and starts and closes agents in ${folderNames.join(", ")}` : ""}: ${as}.` };
   const names = l.targets.map((id) => speakerName(state, id)).filter((n): n is string => n !== undefined);
   const gone = l.targets.length - names.length;
   const who = [...names, ...(gone > 0 ? [`${gone} not open now`] : [])].join(", ");
-  return { text: `Leads ${l.targets.length}`, title: `Leads ${who}: ${as}.` };
+  const folderWord = folderIds.length === 1 ? (state.workspaces.get(folderIds[0]!)?.name ?? "1 folder") : `${folderIds.length} folders`;
+  const text = folderIds.length === 0 ? `Leads ${l.targets.length}` : l.targets.length === 0 ? `Leads ${folderWord}` : `Leads ${folderWord} + ${l.targets.length}`;
+  const title = [folders, who].filter(Boolean).join("; and ");
+  return { text, title: `Leads ${title}: ${as}.` };
 }
 
 /** A led session's chip: every leader whose group holds it, the agents first and Cophyla last; none while no one leads it. */
@@ -8124,31 +8138,84 @@ export function leadTargets(state: ViewState, speaker: string): LeadGroup[] {
   return out;
 }
 
-/** The list as it opens: the speaker's group as it stands, nothing picked for one that leads no one yet. */
-export function leadDraft(state: Pick<ViewState, "leaders">, speaker: string): { all: boolean; picked: Set<string> } {
-  const l = state.leaders.get(speaker);
-  return { all: l?.targets === "all", picked: new Set(l && l.targets !== "all" ? l.targets : []) };
+/** A folder in a leader's list: its workspace, its name, and what leading it means. */
+export interface LeadFolderItem {
+  id: string;
+  label: string;
+  words: string;
 }
 
-/** What `lead.set` is sent from the list, or why it is not: every agent, or the sessions picked that may still be, at most `LEAD_TARGETS_MAX`. */
-export function leadSetParams(state: ViewState, form: { speaker: LeaderSpeaker; all: boolean; picked: Iterable<string> }): { params: { speaker: LeaderSpeaker; targets: "all" | string[] } } | { error: string } {
-  if (form.all) return { params: { speaker: form.speaker, targets: "all" } };
+/** The most folders an agent leads, as the node keeps them. */
+export const LEAD_WORKSPACES_MAX = 16;
+
+/**
+ * The folders an agent may be made to lead, as its list offers them: its own first, then the
+ * ones it leads now, then those other agents of the user's work in, by name; never a folder
+ * on a machine that shares some folders alone with another person's cluster. None for the chat.
+ */
+export function leadFolders(state: ViewState, speaker: string): LeadFolderItem[] {
+  if (speaker === "chat") return [];
+  const own = state.sessions.get(speaker)?.session.workspace;
+  const led = state.leaders.get(speaker)?.workspaces ?? [];
+  const working = [...state.sessions.values()]
+    .map((c) => c.session)
+    .filter((s) => s.id !== speaker && leadable(state, s) && s.workspace !== undefined)
+    .map((s) => s.workspace!);
+  const ids: string[] = [];
+  for (const id of [...(own !== undefined ? [own] : []), ...led]) if (!ids.includes(id)) ids.push(id);
+  const rest = [...new Set(working)].filter((id) => !ids.includes(id)).sort((a, b) => (leadFolderName(state, a) ?? a).localeCompare(leadFolderName(state, b) ?? b));
+  const out: LeadFolderItem[] = [];
+  for (const id of [...ids, ...rest]) {
+    const w = state.workspaces.get(id);
+    // one the node no longer lists is kept while led, so it can be unticked
+    if (w && lendsFolders(state.nodes.get(w.node))) continue;
+    const label = leadFolderName(state, id) ?? "A folder not known here";
+    out.push({ id, label, words: id === own ? "Its own folder: every agent working here, now and later; it starts and closes agents here" : "Every agent working here, now and later; it starts and closes agents here" });
+  }
+  return out;
+}
+
+/** The list as it opens: the speaker's group as it stands, nothing picked for one that leads no one yet. */
+export function leadDraft(state: Pick<ViewState, "leaders">, speaker: string): { all: boolean; picked: Set<string>; folders: Set<string> } {
+  const l = state.leaders.get(speaker);
+  return { all: l?.targets === "all", picked: new Set(l && l.targets !== "all" ? l.targets : []), folders: new Set(l?.workspaces ?? []) };
+}
+
+/** A lead list as `lead.set` is made from it: whose, Every agent, the sessions and the folders ticked. */
+export interface LeadForm {
+  speaker: LeaderSpeaker;
+  all: boolean;
+  picked: Iterable<string>;
+  folders?: Iterable<string>;
+}
+
+/**
+ * What `lead.set` is sent from the list, or why it is not: every agent, or the sessions picked
+ * that may still be, at most `LEAD_TARGETS_MAX`, and the folders ticked that it may still lead.
+ */
+export function leadSetParams(state: ViewState, form: LeadForm): { params: { speaker: LeaderSpeaker; targets: "all" | string[]; workspaces?: string[] } } | { error: string } {
+  const offered = new Set(leadFolders(state, form.speaker).map((f) => f.id));
+  const workspaces = [...(form.folders ?? [])].filter((id) => offered.has(id));
+  if (workspaces.length > LEAD_WORKSPACES_MAX) return { error: `An agent leads at most ${LEAD_WORKSPACES_MAX} folders.` };
+  const folders = workspaces.length > 0 ? { workspaces } : {};
+  if (form.all) return { params: { speaker: form.speaker, targets: "all", ...folders } };
   const open = new Set(leadTargets(state, form.speaker).flatMap((g) => g.items.filter((i) => i.blocked === undefined).map((i) => i.id)));
   const targets = [...form.picked].filter((id) => open.has(id));
-  if (targets.length === 0) return { error: "Pick the agents it leads, or Every agent." };
+  if (targets.length === 0 && workspaces.length === 0) return { error: form.speaker === "chat" ? "Pick the agents it leads, or Every agent." : "Pick the agents it leads, a folder, or Every agent." };
   if (targets.length > LEAD_TARGETS_MAX) return { error: `A leader names at most ${LEAD_TARGETS_MAX} agents: pick Every agent instead.` };
-  return { params: { speaker: form.speaker, targets } };
+  return { params: { speaker: form.speaker, targets, ...folders } };
 }
 
 /** Whether the list says what the speaker's group already is: Save would send nothing new. */
-export function leadUnchanged(state: ViewState, form: { speaker: LeaderSpeaker; all: boolean; picked: Iterable<string> }): boolean {
+export function leadUnchanged(state: ViewState, form: LeadForm): boolean {
   const l = state.leaders.get(form.speaker);
   const made = leadSetParams(state, form);
   if (!l || "error" in made) return false;
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((id) => b.includes(id));
+  if (!same(made.params.workspaces ?? [], l.workspaces ?? [])) return false;
   const t = made.params.targets;
   if (t === "all" || l.targets === "all") return t === l.targets;
-  const had = l.targets;
-  return t.length === had.length && t.every((id) => had.includes(id));
+  return same(t, l.targets);
 }
 
 /**

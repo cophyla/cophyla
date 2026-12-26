@@ -88,6 +88,12 @@ export const BUILTIN_RULES: Readonly<Record<string, Decision>> = {
   // session's ask as the user: the user made it the leader, which is their consent.
   "harness:agent.lead": "allow",
   "harness:agent.answer": "allow",
+  // A leader of a folder starting an agent there, under the user's own account and launch, in a
+  // terminal they watch, and ending one it leads there: the user made it lead the folder. A start
+  // in a mode looser than asking before each edit, from a leader that asks itself, is not covered
+  // (`loosens`): it falls to the class default, as the brain's does.
+  "harness:agent.spawn": "allow",
+  "harness:agent.close": "allow",
   // An agent's message on a connection its terminal has to another user's, and the record of
   // an invite it made, used or ended: its user was asked before the first two, outside the
   // gate and never remembered, so nothing here asks again. A rule can still deny one.

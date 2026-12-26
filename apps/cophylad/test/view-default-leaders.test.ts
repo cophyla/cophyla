@@ -17,6 +17,7 @@ import {
   leadDraft,
   leaderChip,
   leadFailure,
+  leadFolders,
   leadNote,
   leadOffered,
   leadSetParams,
@@ -182,13 +183,13 @@ describe("leaders in the view", () => {
   test("the list opens with the speaker's group as it stands, and sends every agent or the open ones picked", () => {
     const state = sessions(connected());
     apply(state, { type: "leaders", leaders: [leader(WEB, [API, GONE]), leader("chat", "all")] });
-    expect(leadDraft(state, WEB)).toEqual({ all: false, picked: new Set([API, GONE]) });
-    expect(leadDraft(state, "chat")).toEqual({ all: true, picked: new Set() });
-    expect(leadDraft(state, DOCS)).toEqual({ all: false, picked: new Set() });
+    expect(leadDraft(state, WEB)).toEqual({ all: false, picked: new Set([API, GONE]), folders: new Set() });
+    expect(leadDraft(state, "chat")).toEqual({ all: true, picked: new Set(), folders: new Set() });
+    expect(leadDraft(state, DOCS)).toEqual({ all: false, picked: new Set(), folders: new Set() });
     expect(leadSetParams(state, { speaker: "chat", all: true, picked: [API] })).toEqual({ params: { speaker: "chat", targets: "all" } });
     // one gone, one blocked and the speaker itself are left out
     expect(leadSetParams(state, { speaker: WEB, all: false, picked: [API, GONE, PIPE, WEB, DOCS] })).toEqual({ params: { speaker: WEB, targets: [API, DOCS] } });
-    expect(leadSetParams(state, { speaker: WEB, all: false, picked: [PIPE] })).toEqual({ error: "Pick the agents it leads, or Every agent." });
+    expect(leadSetParams(state, { speaker: WEB, all: false, picked: [PIPE] })).toEqual({ error: "Pick the agents it leads, a folder, or Every agent." });
     // Save sends nothing new until the group changes: one gone from it, dropped, is a change
     expect(leadUnchanged(state, { speaker: "chat", all: true, picked: [] })).toBe(true);
     expect(leadUnchanged(state, { speaker: "chat", all: false, picked: [API] })).toBe(false);
@@ -260,5 +261,60 @@ describe("leaders in the view", () => {
     expect(rows.map((r) => r.lead)).toEqual(["sent by Cophyla as you", "sent by web as you", undefined]);
     expect(rows.every((r) => r.from === undefined)).toBe(true);
     expect(leadNote({ source: "lead" })).toBe("sent by a leader as you");
+  });
+});
+
+// --- folders ----------------------------------------------------------------------------------------
+
+describe("leaders of folders in the view", () => {
+  const WS_WEB = "ws_01ARZ3NDEKTSV4RRFFQ69G5FD1";
+  const WS_DOCS = "ws_01ARZ3NDEKTSV4RRFFQ69G5FD2";
+  const WS_API = "ws_01ARZ3NDEKTSV4RRFFQ69G5FD3";
+  const folders = (speaker: string, targets: Leader["targets"], workspaces: string[]): Leader => ({ ...leader(speaker, targets), workspaces });
+
+  test("an agent's list offers its own folder first, then those it leads, then where other agents work; the chat's none", () => {
+    const state = sessions(connected());
+    expect(leadFolders(state, DOCS).map((f) => [f.id, f.label])).toEqual([
+      [WS_DOCS, "docs"],
+      [WS_API, "api on Laptop"],
+      [WS_WEB, "web"],
+    ]);
+    expect(leadFolders(state, DOCS)[0]!.words).toContain("Its own folder");
+    expect(leadFolders(state, "chat")).toEqual([]);
+    apply(state, { type: "leaders", leaders: [folders(DOCS, [], [WS_WEB])] });
+    expect(leadFolders(state, DOCS).map((f) => f.id)).toEqual([WS_DOCS, WS_WEB, WS_API]);
+    expect(leadDraft(state, DOCS)).toEqual({ all: false, picked: new Set(), folders: new Set([WS_WEB]) });
+  });
+
+  test("every session of the user's working in a folder it leads is led by it, and the chips say so", () => {
+    const state = sessions(connected());
+    apply(state, { type: "leaders", leaders: [folders(DOCS, [], [WS_WEB])] });
+    const l = state.leaders.get(DOCS)!;
+    expect(leadsSession(state, l, card(state, WEB))).toBe(true);
+    expect(leadsSession(state, l, card(state, PIPE))).toBe(true);
+    expect(leadsSession(state, l, card(state, API))).toBe(false);
+    expect(leadsSession(state, l, card(state, DOCS))).toBe(false);
+    expect(ledByChip(state, card(state, WEB))?.text).toBe("Led by docs");
+    expect(leaderChip(state, DOCS)).toEqual({ text: "Leads web", title: expect.stringContaining("Leads every agent in web, now and later, where it starts and closes agents") });
+    apply(state, { type: "leader", leader: folders(DOCS, [API], [WS_WEB]) });
+    expect(leaderChip(state, DOCS)?.text).toBe("Leads web + 1");
+    apply(state, { type: "leader", leader: folders(DOCS, [], [WS_WEB, WS_API]) });
+    expect(leaderChip(state, DOCS)?.text).toBe("Leads 2 folders");
+    expect(leaderChip(state, DOCS)?.title).toContain("web, api on Laptop");
+    apply(state, { type: "leader", leader: folders(DOCS, "all", [WS_WEB]) });
+    expect(leaderChip(state, DOCS)).toEqual({ text: "Leads every agent", title: expect.stringContaining("starts and closes agents in web") });
+  });
+
+  test("the list sends the folders ticked, with or without agents named, and Save waits for a change to them", () => {
+    const state = sessions(connected());
+    expect(leadSetParams(state, { speaker: DOCS, all: false, picked: [], folders: [WS_WEB] })).toEqual({ params: { speaker: DOCS, targets: [], workspaces: [WS_WEB] } });
+    expect(leadSetParams(state, { speaker: DOCS, all: true, picked: [], folders: [WS_DOCS] })).toEqual({ params: { speaker: DOCS, targets: "all", workspaces: [WS_DOCS] } });
+    expect(leadSetParams(state, { speaker: DOCS, all: false, picked: [API], folders: [WS_WEB] })).toEqual({ params: { speaker: DOCS, targets: [API], workspaces: [WS_WEB] } });
+    // one it is not offered is left out
+    expect(leadSetParams(state, { speaker: DOCS, all: false, picked: [], folders: ["ws_01ARZ3NDEKTSV4RRFFQ69G5FD9"] })).toEqual({ error: "Pick the agents it leads, a folder, or Every agent." });
+    apply(state, { type: "leaders", leaders: [folders(DOCS, [], [WS_WEB])] });
+    expect(leadUnchanged(state, { speaker: DOCS, all: false, picked: [], folders: [WS_WEB] })).toBe(true);
+    expect(leadUnchanged(state, { speaker: DOCS, all: false, picked: [], folders: [WS_WEB, WS_DOCS] })).toBe(false);
+    expect(leadUnchanged(state, { speaker: DOCS, all: false, picked: [API], folders: [WS_WEB] })).toBe(false);
   });
 });

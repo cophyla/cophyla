@@ -79,7 +79,7 @@ export class LeadControl {
     const { ui, state } = this.d;
     if (ui.lead?.speaker === speaker) return this.close(true);
     const draft = leadDraft(state, speaker);
-    ui.lead = { speaker, all: draft.all, picked: draft.picked };
+    ui.lead = { speaker, all: draft.all, picked: draft.picked, folders: draft.folders };
     this.d.draw();
     if (!this.d.phone()) this.pop()?.querySelector<HTMLInputElement>(".lead-every-check")?.focus();
   }
@@ -162,12 +162,18 @@ export class LeadControl {
     }
   }
 
-  /** A box ticked in the list: Every agent, or a session. */
+  /** A box ticked in the list: Every agent, a folder, or a session. */
   change(target: HTMLElement): boolean {
     const p = this.d.ui.lead;
     const box = target as HTMLInputElement;
     if (box.classList.contains("lead-every-check")) {
       if (p) p.all = box.checked;
+    } else if (box.classList.contains("lead-folder-check")) {
+      const workspace = box.dataset["workspace"];
+      if (p && workspace) {
+        if (box.checked) p.folders.add(workspace);
+        else p.folders.delete(workspace);
+      }
     } else if (box.classList.contains("lead-check")) {
       const session = box.dataset["session"];
       if (p && session) {

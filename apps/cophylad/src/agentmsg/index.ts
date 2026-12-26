@@ -26,6 +26,10 @@
 // leader may answer the session's asks as the user (`answer_ask`, gated as `agent.answer`). A
 // session it leads that cannot take the user's words (one cophylad cannot type into, a machine
 // with an older Cophyla) gets the message as another agent's, and the leader is told why.
+// A leader of a folder starts agents there (`spawn_agent`, gated as `agent.spawn`: one in a mode
+// freer than the leader's own falls to the class default) and ends the ones working there
+// (`close_agent`, gated as `agent.close`), where they run, through the primary from a
+// secondary (`lead.tool`); a started agent is watched as a leader's message is.
 //
 // A tool's answer is text, and for `read_group` the photos of the posts it shows too, as MCP
 // image content the harness hands its model. `send_file` reaches another person's agent through
@@ -36,8 +40,8 @@
 // is the call itself, which the session's log holds and the app draws as a card to play.
 
 import { posix, win32 } from "node:path";
-import { AGENT_MCP_INSTRUCTIONS, AGENT_MCP_SERVER, AGENT_TOOLS, AgentMessageId, ASK_TEXT_OPTION, AskId, GROUP_TOOLS, mayMessage, newId, nodeLinkRequests, RpcError, VOICE_REPLY_MAX } from "@cophyla/protocol";
-import type { Access, AgentListing, AgentMode, AgentRef, Ask, AskOption, ConnectionListing, Focus, GroupToolName, MachineListing, NodeRecord, PeerSource, Session, TalkParty, TalkStatus, TeammateListing, Transfer, TransferBy, TransferConfirm } from "@cophyla/protocol";
+import { AGENT_MCP_INSTRUCTIONS, AGENT_MCP_SERVER, AGENT_TOOLS, AgentMessageId, ASK_TEXT_OPTION, AskId, GROUP_TOOLS, LEAD_TOOLS, mayMessage, newId, nodeLinkRequests, RpcError, VOICE_REPLY_MAX } from "@cophyla/protocol";
+import type { Access, AgentListing, AgentMode, AgentRef, Ask, AskOption, ConnectionListing, LeadFolder, Focus, GroupToolName, LaunchMode, LeadToolName, MachineListing, NodeRecord, PeerSource, Session, TalkParty, TalkStatus, TeammateListing, Transfer, TransferBy, TransferConfirm, Workspace } from "@cophyla/protocol";
 import { Connections } from "../connections/index.ts";
 import type { Groups, PhotoRef, ToolAnswer } from "../groups/index.ts";
 import type { PeerFiles, PeerLink } from "../peerfiles/index.ts";
@@ -56,6 +60,8 @@ import type { CallerLookup, Evidence } from "./caller.ts";
 import { agentRef, directory, eligible, folderOf, listing, listingText, resolve, slug } from "./directory.ts";
 import type { Directory, DirectoryEntry } from "./directory.ts";
 import type { EnvelopeInfo } from "./envelope.ts";
+import { folderName, leadToolRefusal, pickFolder, spawnArgs, spawnAsk, spawnLoosens, startedText } from "./leadtools.ts";
+import type { LedFolder } from "./leadtools.ts";
 import { clockTime, minutesLeft } from "./focus.ts";
 import type { Focuses } from "./focus.ts";
 import { Limits } from "./limits.ts";
@@ -154,9 +160,21 @@ export interface AgentMessagesDeps {
   notes?: () => Notes | undefined;
   /** The pinned agents, on the node that routes. */
   pins?: () => AgentPins | undefined;
+  /** Starting and ending agents for a leader of a folder (`spawn_agent`, `close_agent`), on the node that routes. */
+  lead?: () => AgentLeadOps | undefined;
   /** How long a tool call waits for what it started before it answers and tells the outcome later. */
   toolWaitMs?: number;
   now?: () => number;
+}
+
+/** What a leader of a folder's tools need of the node that routes: the folder, and an agent started there or ended wherever it runs. */
+export interface AgentLeadOps {
+  /** A workspace this node or a linked one has. */
+  workspace(id: string): Workspace | undefined;
+  /** Starts an agent in `workspace`, here or by the node it is on, as the brain's start goes there. */
+  spawn(p: { harness: "claude" | "codex"; workspace: Workspace; prompt: string; mode?: LaunchMode }): Promise<{ id: string }>;
+  /** Ends a session, here or by its node, as the user's own stop ends it. */
+  stop(s: Session): Promise<void>;
 }
 
 /** What the router needs to send a file for an agent: what a path holds, a transfer started where it goes, and its end. */
@@ -229,6 +247,8 @@ export interface SendParams {
 const CONNECTION_TOOLS = new Set(["create_invite", "accept_invite", "end_connection"]);
 /** The group tools, focus and notes, which live on the primary too. */
 const GROUP_TOOL_NAMES = new Set<string>(GROUP_TOOLS);
+/** A leader of a folder's tools, which live on the primary with the leaders. */
+const LEAD_TOOL_NAMES = new Set<string>(LEAD_TOOLS);
 
 /** A send's text as the audit row and an ask keep it. */
 const AUDIT_TEXT = 2000;
@@ -239,6 +259,8 @@ const NOTE_MS = 1_500;
 /** How long `send_file` waits for its transfer to land before it answers, and tells the outcome later; an upward one a little longer. */
 const FILE_WAIT_MS = 90_000;
 const FILE_UPWARD_MS = 120_000;
+/** How long a leader's start may take through the primary: the primary answers by `FILE_WAIT_MS` at most, and tells the outcome later. */
+const LEAD_UPWARD_MS = 120_000;
 /** How long the user has to answer a big transfer's way through the relay. */
 const RELAY_ASK_MS = 5 * 60_000;
 /** The sessions the router remembers having listed, so a message to one whose machine went away says so. */
@@ -325,7 +347,7 @@ export class AgentMessages {
 
   /** A tool call, as the model reads its answer. */
   private async call(name: string, args: Json, meta: Json | undefined, evidence: Evidence): Promise<CallAnswer> {
-    if (name !== "list_agents" && name !== "send_message" && name !== "send_file" && name !== "answer_ask" && name !== "voice_reply" && !CONNECTION_TOOLS.has(name) && !GROUP_TOOL_NAMES.has(name)) return { text: `cophyla-agents has no tool ${name}`, isError: true };
+    if (name !== "list_agents" && name !== "send_message" && name !== "send_file" && name !== "answer_ask" && name !== "voice_reply" && !CONNECTION_TOOLS.has(name) && !GROUP_TOOL_NAMES.has(name) && !LEAD_TOOL_NAMES.has(name)) return { text: `cophyla-agents has no tool ${name}`, isError: true };
     if (!this.deps.config().enabled) return { text: "Agent messaging is off on this machine ([agent_messages] enabled = false); nothing was sent.", isError: true };
     const who = identify(evidence, meta, this.deps.sessions);
     if ("error" in who) {
@@ -368,6 +390,10 @@ export class AgentMessages {
       return this.fileTool(caller, mode, args);
     }
     if (name === "answer_ask") return this.answerTool(caller, args);
+    if (LEAD_TOOL_NAMES.has(name)) {
+      const mode: AgentMode = senderBypasses(meta, this.deps.sessions.bypasses(caller.id)) ? "bypass" : "prompting";
+      return this.leadTool(caller, mode, name as LeadToolName, args);
+    }
     if (name === "voice_reply") return voiceReply(args);
     if (GROUP_TOOL_NAMES.has(name)) {
       const mode: AgentMode = senderBypasses(meta, this.deps.sessions.bypasses(caller.id)) ? "bypass" : "prompting";
@@ -376,7 +402,7 @@ export class AgentMessages {
     try {
       if (name === "list_agents") {
         const listed = await this.listFrom(caller);
-        return { text: listingText(listed.agents, listed.connections, listed.machines, caller.node, listed.teammates, this.now()) };
+        return { text: listingText(listed.agents, listed.connections, listed.machines, caller.node, listed.teammates, this.now(), listed.folders) };
       }
       const to = typeof args["to"] === "string" ? args["to"].trim() : "";
       const text = typeof args["text"] === "string" ? args["text"] : "";
@@ -395,10 +421,10 @@ export class AgentMessages {
   }
 
   /** The directory as `caller` sees it, its connections to other users' agents, the teammates' open agents, and the user's machines, from here or from the primary. */
-  private async listFrom(caller: Session): Promise<{ agents: AgentListing[]; connections: ConnectionListing[]; machines: MachineListing[]; teammates: TeammateListing[] }> {
-    if (this.deps.cluster.routes()) return { agents: await this.list(caller), connections: this.deps.connections?.()?.listing(caller) ?? [], machines: this.machines(), teammates: await this.teammatesOf(caller) };
+  private async listFrom(caller: Session): Promise<{ agents: AgentListing[]; connections: ConnectionListing[]; machines: MachineListing[]; teammates: TeammateListing[]; folders: LeadFolder[] }> {
+    if (this.deps.cluster.routes()) return { agents: await this.list(caller), connections: this.deps.connections?.()?.listing(caller) ?? [], machines: this.machines(), teammates: await this.teammatesOf(caller), folders: this.foldersListing(caller) };
     const r = nodeLinkRequests["agent.list"].result.parse(await this.upward("agent.list", { caller: caller.id }));
-    return { agents: r.agents, connections: r.connections ?? [], machines: r.machines ?? [], teammates: r.teammates ?? [] };
+    return { agents: r.agents, connections: r.connections ?? [], machines: r.machines ?? [], teammates: r.teammates ?? [], folders: r.folders ?? [] };
   }
 
   /** The teammates' agents open to `caller`, or none when they cannot be asked now. */
@@ -623,6 +649,121 @@ export class AgentMessages {
     }
   }
 
+  /** `spawn_agent` and `close_agent`: a leader of a folder starts an agent there or ends one, here or through the primary, which keeps the leaders. */
+  private async leadTool(caller: Session, mode: AgentMode, tool: LeadToolName, args: Json): Promise<CallAnswer> {
+    if (this.deps.cluster.routes()) return this.leadToolHere(caller, mode, tool, args);
+    try {
+      return nodeLinkRequests["lead.tool"].result.parse(await this.upward("lead.tool", { caller: caller.id, mode, tool, args }, LEAD_UPWARD_MS));
+    } catch (e) {
+      // a primary older than leaders of folders knows no such request
+      if (e instanceof RpcError && (e.code === "unsupported" || /unknown method|method not found/i.test(e.message))) return { text: `${tool === "spawn_agent" ? "Not started" : "Not closed"}: ${this.deps.cluster.primaryName() ?? "the primary"} runs an older Cophyla, with no leaders of folders.`, isError: true };
+      return { text: leadToolRefusal(tool, e), isError: true };
+    }
+  }
+
+  /** A leader of a folder's tool on the router: refused, gated and done here; its refusal in words the model reads. */
+  async leadToolHere(caller: Session, mode: AgentMode, tool: LeadToolName, args: Json): Promise<CallAnswer> {
+    try {
+      if (tool === "spawn_agent") return { text: await this.spawnAgent(caller, mode, args) };
+      return { text: await this.closeAgent(caller, args) };
+    } catch (e) {
+      return { text: leadToolRefusal(tool, e), isError: true };
+    }
+  }
+
+  /** The folders `caller` leads that are known now, with their machines. */
+  private ledFolders(caller: Session): { folders: LedFolder[]; missing: number } {
+    const ids = this.deps.leaders?.()?.folders(caller.id) ?? [];
+    const ops = this.deps.lead?.();
+    const folders: LedFolder[] = [];
+    for (const id of ids) {
+      const w = ops?.workspace(id);
+      if (w) folders.push({ workspace: w, machine: this.nameOf(w.node) });
+    }
+    return { folders, missing: ids.length - folders.length };
+  }
+
+  /** The folders `caller` leads, as list_agents tells them. */
+  private foldersListing(caller: Session): LeadFolder[] {
+    const { folders } = this.ledFolders(caller);
+    return folders.map((f) => ({ name: folderName(f, folders), machine: f.machine }));
+  }
+
+  /**
+   * `spawn_agent` on the router: refused unless the caller leads a folder; gated as the caller
+   * (`agent.spawn`, a start looser than asking before each edit from a caller that asks itself
+   * falling to the class default); then started where the folder is, its first prompt the
+   * caller's, and watched as a leader's message is (`leaders/reports.ts`). Answered once it is
+   * up, or soon with its outcome told later.
+   */
+  private async spawnAgent(caller: Session, mode: AgentMode, args: Json): Promise<string> {
+    const leaders = this.deps.leaders?.();
+    const ops = this.deps.lead?.();
+    if (!leaders || !ops) throw new RpcError("unavailable", "the leaders are kept by the primary");
+    const p = spawnArgs(args, caller.harness);
+    if ("error" in p) throw new RpcError("invalid", p.error);
+    const { folders, missing } = this.ledFolders(caller);
+    if (folders.length === 0) {
+      if (missing > 0) throw new RpcError("unavailable", "the folder you lead is not known now: its machine may be offline");
+      throw new RpcError("denied", "you lead no folder: your user makes you the leader of one from Lead in Cophyla, and only then do you start agents");
+    }
+    const picked = pickFolder(folders, p.folder);
+    if ("error" in picked) throw new RpcError("invalid", picked.error);
+    const w = picked.workspace;
+    const where = folderName(picked, folders);
+    if (w.node !== this.deps.self().id && !this.deps.cluster.linked(w.node)) throw new RpcError("unavailable", `${picked.machine} is offline`);
+    const alias = this.aliasOf(caller);
+    const id = newId("agentMessage");
+    const start = async (): Promise<string> => {
+      const started = await this.deps.gate.run(
+        {
+          principal: { kind: "harness", session: caller.id },
+          action: "agent.spawn",
+          target: w.id,
+          args: { folder: where, harness: p.harness, ...(p.mode ? { mode: p.mode } : {}), prompt: cap(p.prompt), id },
+          sessionKey: caller.id,
+          // the user made it lead the folder; a start freer than the leader itself is theirs to approve, as the class says
+          ...(spawnLoosens(p.mode) && mode !== "bypass" ? { loosens: true } : {}),
+          ask: spawnAsk(alias, p.harness, where, p.mode, cap(p.prompt)),
+        },
+        () => ops.spawn({ harness: p.harness, workspace: w, prompt: p.prompt, ...(p.mode ? { mode: p.mode } : {}) }),
+      );
+      this.deps.reports?.()?.started(caller.id, started.id, id);
+      this.log.info("a leader of a folder started an agent", { leader: caller.id, session: started.id, workspace: w.id, harness: p.harness, ...(p.mode ? { mode: p.mode } : {}) });
+      const named = this.directory().aliases.get(started.id)?.alias;
+      return startedText({ ...(named ? { alias: named } : {}), harness: p.harness, folder: where, machine: picked.machine, id, ...(p.mode ? { mode: p.mode } : {}) });
+    };
+    return this.waitOrLater(caller, start, () => `Starting a ${p.harness === "codex" ? "Codex" : "Claude Code"} agent in ${where} on ${picked.machine} takes a while: you are told when it is up, or why it is not.`);
+  }
+
+  /**
+   * `close_agent` on the router: refused unless the session `to` names works in a folder the
+   * caller leads (and is not the caller); gated as the caller (`agent.close`); then ended where
+   * it runs, as the user's own stop ends it.
+   */
+  private async closeAgent(caller: Session, args: Json): Promise<string> {
+    const leaders = this.deps.leaders?.();
+    const ops = this.deps.lead?.();
+    if (!leaders || !ops) throw new RpcError("unavailable", "the leaders are kept by the primary");
+    const to = typeof args["to"] === "string" ? args["to"].trim() : "";
+    if (!to) throw new RpcError("invalid", "close_agent needs to: the name list_agents gives the agent");
+    const d = this.directory();
+    const found = resolve(d, to);
+    if ("error" in found) {
+      const away = this.offline(to);
+      throw away !== undefined ? new RpcError("unavailable", `${away} is offline`) : new RpcError("not_found", found.error);
+    }
+    const target = found.session;
+    const alias = d.aliases.get(target.id)?.alias ?? to;
+    if (target.id === caller.id) throw new RpcError("invalid", "that is this session: close_agent ends another one, and your user ends yours");
+    if (!leaders.inFolder(caller.id, target.id)) throw new RpcError("denied", `${alias} does not work in a folder you lead, so it is your user's to end`);
+    if (target.status === "ended") return `${alias} is closed already.`;
+    if (target.node !== this.deps.self().id && !this.deps.cluster.linked(target.node)) throw new RpcError("unavailable", `${this.nameOf(target.node)} is offline`);
+    await this.deps.gate.run({ principal: { kind: "harness", session: caller.id }, action: "agent.close", target: target.id, args: { to: alias }, sessionKey: caller.id }, () => ops.stop(target));
+    this.log.info("a leader of a folder ended an agent", { leader: caller.id, session: target.id });
+    return `Closed ${alias}. Its conversation is kept: your user can reopen it.`;
+  }
+
   private async sendFrom(caller: Session, mode: AgentMode, p: SendParams): Promise<SendAnswer> {
     if (this.deps.cluster.routes()) return this.send(caller, mode, p);
     const r = await this.upward("agent.send", { caller: caller.id, mode, ...p });
@@ -630,7 +771,7 @@ export class AgentMessages {
   }
 
   /** One request to the primary's router; what it refuses comes back as it said it. */
-  private async upward(method: "agent.list" | "agent.send" | "agent.answer" | "connection.tool" | "group.tool" | "group.note" | "group.photo" | "file.send", params: unknown, timeoutMs = UPWARD_MS): Promise<unknown> {
+  private async upward(method: "agent.list" | "agent.send" | "agent.answer" | "lead.tool" | "connection.tool" | "group.tool" | "group.note" | "group.photo" | "file.send", params: unknown, timeoutMs = UPWARD_MS): Promise<unknown> {
     const noLink = () => new RpcError("unavailable", `this machine has no link to ${this.deps.cluster.primaryName() ?? "the primary"}, which carries agents' messages, so nothing was sent`);
     if (!this.deps.cluster.primaryLinked()) throw noLink();
     try {
@@ -1285,8 +1426,19 @@ export class AgentMessages {
    * the primary does not hold as that node's, and a send as far as the node's grant may
    * message; gated as the session, never as the node.
    */
-  async upwardRequest(peer: { id: string; grant?: string }, method: "agent.list" | "agent.send" | "agent.answer" | "connection.tool" | "group.tool" | "group.note" | "group.photo" | "file.send", params: unknown): Promise<unknown> {
+  async upwardRequest(peer: { id: string; grant?: string }, method: "agent.list" | "agent.send" | "agent.answer" | "lead.tool" | "connection.tool" | "group.tool" | "group.note" | "group.photo" | "file.send", params: unknown): Promise<unknown> {
     if (!this.deps.config().enabled) throw new RpcError("unavailable", "agent messaging is off on the primary");
+    if (method === "lead.tool") {
+      const parsed = nodeLinkRequests["lead.tool"].params.safeParse(params ?? {});
+      if (!parsed.success) throw new RpcError("invalid", "bad lead.tool", parsed.error.issues);
+      const { caller: id, mode, tool, args } = parsed.data;
+      const caller = this.callerOf(peer, id);
+      const grant = peer.grant !== undefined ? this.deps.cluster.grant(peer.grant) : undefined;
+      if (!grant) throw new RpcError("denied", "the node's grant is not known here");
+      // starting an agent, or ending one, speaks for the user, as starting a conversation does
+      if (!mayMessage(grant.access, "initiate")) return { text: `${tool === "spawn_agent" ? "Not started" : "Not closed"}: this machine's access lets its sessions start no conversations with other agents.`, isError: true };
+      return this.leadToolHere(caller, mode, tool, args);
+    }
     if (method === "agent.answer") {
       const parsed = nodeLinkRequests["agent.answer"].params.safeParse(params ?? {});
       if (!parsed.success) throw new RpcError("invalid", "bad agent.answer", parsed.error.issues);
@@ -1309,7 +1461,8 @@ export class AgentMessages {
       const connections = this.deps.connections?.()?.listing(caller) ?? [];
       const machines = this.machines();
       const teammates = await this.teammatesOf(caller);
-      return { agents: await this.list(caller), ...(connections.length > 0 ? { connections } : {}), ...(machines.length > 0 ? { machines } : {}), ...(teammates.length > 0 ? { teammates } : {}) };
+      const folders = this.foldersListing(caller);
+      return { agents: await this.list(caller), ...(connections.length > 0 ? { connections } : {}), ...(machines.length > 0 ? { machines } : {}), ...(teammates.length > 0 ? { teammates } : {}), ...(folders.length > 0 ? { folders } : {}) };
     }
     if (method === "group.tool") {
       const parsed = nodeLinkRequests["group.tool"].params.safeParse(params ?? {});

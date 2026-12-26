@@ -13,7 +13,7 @@
 // agent's message. Nor does a node whose row does not say it runs agent messaging: one turned
 // off, or an older version, which could not deliver what is sent.
 
-import type { AgentListing, AgentRef, ConnectionListing, Focus, MachineListing, NodeRecord, Session, TeammateListing } from "@cophyla/protocol";
+import type { AgentListing, AgentRef, ConnectionListing, LeadFolder, Focus, MachineListing, NodeRecord, Session, TeammateListing } from "@cophyla/protocol";
 
 /** A session with the machine it runs on, as the directory holds it. */
 export interface DirectoryEntry {
@@ -158,8 +158,9 @@ export function machinesText(machines: MachineListing[], here?: string): string 
 }
 
 /** The directory as the model reads it: one line a session, then the teammates' open agents, then the other people's agents this session is connected to, then the user's machines. */
-export function listingText(rows: AgentListing[], connections: ConnectionListing[] = [], machines: MachineListing[] = [], here?: string, teammates: TeammateListing[] = [], now = Date.now()): string {
+export function listingText(rows: AgentListing[], connections: ConnectionListing[] = [], machines: MachineListing[] = [], here?: string, teammates: TeammateListing[] = [], now = Date.now(), folders: LeadFolder[] = []): string {
   let text = agentsText(rows, connections, now);
+  if (folders.length > 0) text = `${text}\n\n${foldersText(folders)}`;
   const t = teammatesText(teammates, now);
   if (t) text = `${text}\n\n${t}`;
   const m = machinesText(machines, here);
@@ -175,6 +176,12 @@ export function focusWords(f: Focus, now: number): string {
 /** A pinned agent that is closed, as another agent reads it: whether its message turns it back on. */
 export function closedWords(r: Pick<AgentListing, "wakes">): string {
   return r.wakes === false ? "closed (pinned); your user's settings let no other agent's message turn it back on" : "closed (pinned); your message turns it back on first, which takes a few seconds";
+}
+
+/** The folders the caller leads, as the model reads them. */
+function foldersText(folders: LeadFolder[]): string {
+  const lines = folders.map((f) => (f.name.endsWith(` on ${f.machine}`) ? `- ${f.name}` : `- ${f.name} (on ${f.machine})`));
+  return `Folders you lead: every agent of your user's working in one is led by you, now and later. spawn_agent starts one there (folder takes the name), and close_agent ends one.\n${lines.join("\n")}`;
 }
 
 /** A teammate's open agents, as the model reads them. */

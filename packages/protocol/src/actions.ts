@@ -283,6 +283,9 @@ export const actions = {
   "section.place": { risk: "write" },
   "agent.lead": { risk: "exec" },
   "agent.answer": { risk: "exec" },
+  // A leader of a folder starting an agent there (`spawn_agent`) and ending one it leads there (`close_agent`).
+  "agent.spawn": { risk: "exec" },
+  "agent.close": { risk: "exec" },
   // Teammates: the app's requests; `teammate.send` an agent's message to a teammate's agent,
   // `teammate.deliver` one coming in.
   "teammate.list": { risk: "read" },

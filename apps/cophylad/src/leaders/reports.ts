@@ -3,6 +3,7 @@
 // ref. The primary's bus hears every node's session events, so the watch lives there. The watch
 // opens before the message goes, since a session can take it before its send is answered (one
 // over ACP, one on another machine): what it does meanwhile is kept, and heard once the ref is.
+// An agent a leader of a folder started is watched as one that took its first prompt already.
 //
 // The message lands when the session records it (a `user_turn`, or a `notification` that it was
 // delivered, with its ref); one that was withdrawn is told to the leader as not delivered, with
@@ -145,6 +146,21 @@ export class Reports {
   /** A leader's message `id`, sent to `target` under `ref`: watched until the session settles after it. */
   open(leader: string, target: string, ref: string, id: string): void {
     this.begin(leader, target).sent(ref, id);
+  }
+
+  /**
+   * An agent a leader started (`spawn_agent`), whose first prompt, `id`, it was started with: it
+   * has the prompt already, so the watch takes it as landed, and the session's asks, its last
+   * words once it settles and its end reach the leader as after a message.
+   */
+  started(leader: string, target: string, id: string): void {
+    if (!this.deps.routes()) return;
+    const key = `${leader} ${target}`;
+    let w = this.watches.get(key);
+    if (!w) this.watches.set(key, (w = { leader, target, sent: new Map(), asked: new Set(), going: 0, early: [], touched: this.now() }));
+    w.sent.set(`spawn:${id}`, { id, landed: true });
+    w.last = id;
+    w.touched = this.now();
   }
 
   /** The watches open now: leader, target, and the refs not reported yet. */

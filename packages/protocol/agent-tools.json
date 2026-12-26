@@ -191,6 +191,35 @@
       "annotations": { "title": "Answer an ask as your user", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
     },
     {
+      "name": "spawn_agent",
+      "description": "Start an agent in a folder you lead: a Claude Code or Codex session in a terminal of its own, under your user's account, with prompt as its first message, typed as your user's words. You lead it as every agent in that folder: its asks and its last words come to you, send_message reaches it as your user, and close_agent ends it. Refused unless your user made you the leader of a folder.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "prompt": { "type": "string", "description": "What the agent is to do: its first message, written as your user would type it." },
+          "harness": { "type": "string", "enum": ["claude", "codex"], "description": "Which agent: claude (Claude Code) or codex. Your own kind when absent." },
+          "folder": { "type": "string", "description": "The folder you lead to start it in, by the name list_agents gives it. Needed only when you lead more than one." },
+          "mode": { "type": "string", "enum": ["default", "acceptEdits", "plan", "bypassPermissions"], "description": "Its permission mode, over the one your user's launch gives it: default asks before each edit and command, acceptEdits edits without asking, plan only reads and plans, bypassPermissions asks nothing. A Codex agent takes default or bypassPermissions." }
+        },
+        "required": ["prompt"],
+        "additionalProperties": false
+      },
+      "annotations": { "title": "Start an agent in a folder you lead", "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false }
+    },
+    {
+      "name": "close_agent",
+      "description": "End an agent working in a folder you lead, by the name list_agents gives it, as your user would close its terminal: what it is doing stops. Its conversation is kept, and your user can reopen it. Refused for an agent outside the folders you lead, and for yourself.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "to": { "type": "string", "description": "The agent's name, as list_agents gives it." }
+        },
+        "required": ["to"],
+        "additionalProperties": false
+      },
+      "annotations": { "title": "End an agent in a folder you lead", "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false }
+    },
+    {
       "name": "notify_user",
       "description": "Notify your user of something they should read, so it is not lost in your output: a result, a finding, a decision you made for them, something you could not do or they must do themselves, or a question you need them to answer. It reaches them as a note in Cophyla that opens at this point in your conversation, and it does not stop your work. With needs_answer the note stays open until they answer; their answer comes to you as their next message, so carry on with what you can or end your turn, and do not wait for it in a loop. urgent, and needs_answer too, also show it on their desktop when they are away from it. Write the title to be read alone, away from your conversation, and put what they need in detail, never only \"see above\". Not for progress, the end of a step or the end of your turn. At most 10 an hour, and the same title once in ten minutes.",
       "inputSchema": {

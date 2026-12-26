@@ -2,7 +2,9 @@
 // the clicks carried by `data-action` to leadctl.ts.
 //
 // Lead, beside a session's Kill and at the end of the chat's head, opens a list over the pane:
-// Every agent, or the user's other sessions ticked one by one under the rail's folder headings
+// Every agent, then, for an agent, the folders it may lead (its own first: every agent working in
+// one is led by it, now and later, and it starts and closes agents there), then the user's
+// other sessions ticked one by one under the rail's folder headings
 // (a Claude session no one can type into there, but not to be ticked; one on a machine that
 // takes no leader's words as its user's saying so); Lead them, or Save once
 // the speaker leads; and under them Stop leading. On a phone's width the list rises from the
@@ -10,16 +12,17 @@
 // what leads what: Leads 3 or Leads every agent on a leader, Led by on a session it speaks to.
 
 import type { ClientSession as Session } from "@cophyla/protocol";
-import { canLead, leaderChip, leadSetParams, leadUnchanged, ledByChip, leadTargets, speakerName } from "./model.ts";
-import type { LeadChip, LeadGroup, LeadItem, ViewState } from "./model.ts";
+import { canLead, leaderChip, leadFolders, leadSetParams, leadUnchanged, ledByChip, leadTargets, speakerName } from "./model.ts";
+import type { LeadChip, LeadFolderItem, LeadGroup, LeadItem, ViewState } from "./model.ts";
 import { actionButton, el, reconcile, setData, setHidden, setText } from "./render.ts";
 import type { UiState } from "./render.ts";
 
-/** The list open over a pane: whose it is, Every agent or the sessions ticked, a request on its way, and why the last one failed. */
+/** The list open over a pane: whose it is, Every agent or the sessions ticked, the folders ticked, a request on its way, and why the last one failed. */
 export interface LeadPop {
   speaker: string;
   all: boolean;
   picked: Set<string>;
+  folders: Set<string>;
   busy?: "set" | "remove";
   error?: string;
 }
@@ -48,6 +51,9 @@ function createLeadPop(): HTMLElement {
   const text = el("span", "agent-pick-text");
   text.append(el("span", "agent-pick-handle", "Every agent"), el("span", "agent-pick-words"));
   every.append(all, text);
+  // The folders an agent may lead: every agent working in one is its to lead, start and close.
+  const folders = el("fieldset", "agent-pick-group lead-folders");
+  folders.append(el("legend", "agent-pick-title", "Folders"), el("div", "agent-pick-items"));
   const pick = el("div", "agent-pick lead-pick");
   pick.append(el("p", "agent-pick-status"), el("div", "agent-pick-groups"));
   const error = el("p", "lead-pop-error");
@@ -57,7 +63,7 @@ function createLeadPop(): HTMLElement {
   // Under the rest, once the speaker leads: it leads no one.
   const stop = actionButton("lead-stop", "Stop leading", "lead-stop");
   stop.title = "It leads no one: its messages reach the agents as another agent's again";
-  pop.append(el("p", "lead-pop-title"), el("p", "lead-pop-lede"), every, pick, error, buttons, stop);
+  pop.append(el("p", "lead-pop-title"), el("p", "lead-pop-lede"), every, folders, pick, error, buttons, stop);
   return pop;
 }
 
@@ -90,12 +96,16 @@ function renderLeadPop(pop: HTMLElement, p: LeadPop, state: ViewState, name: str
   const busy = p.busy !== undefined || !state.connected;
   pop.setAttribute("aria-label", `Whom ${name} leads`);
   setText(pop.querySelector(".lead-pop-title")!, `${name} leads`);
-  setText(pop.querySelector(".lead-pop-lede")!, "Its messages reach the agents you pick as your own words, and it may answer their questions as you.");
+  setText(pop.querySelector(".lead-pop-lede")!, chat ? "Its messages reach the agents you pick as your own words, and it may answer their questions as you." : "Its messages reach the agents you pick as your own words, and it may answer their questions as you. In a folder it leads, it also starts agents and closes them.");
   const all = pop.querySelector<HTMLInputElement>(".lead-every-check")!;
   setData(all, "speaker", p.speaker);
   all.checked = p.all;
   all.disabled = busy;
   setText(pop.querySelector(".lead-every .agent-pick-words")!, chat ? "Yours now and later" : "Yours now and later, but this one");
+  const folders = leadFolders(state, p.speaker);
+  const folderSet = pop.querySelector<HTMLElement>(".lead-folders")!;
+  setHidden(folderSet, folders.length === 0);
+  reconcile(folderSet.querySelector<HTMLElement>(".agent-pick-items")!, folders, (f) => f.id, createLeadFolder, (n, f) => updateLeadFolder(n, f, p, busy));
   const groups = leadTargets(state, p.speaker);
   const pick = pop.querySelector<HTMLElement>(".lead-pick")!;
   setData(pick, "all", String(p.all));
@@ -116,6 +126,27 @@ function renderLeadPop(pop: HTMLElement, p: LeadPop, state: ViewState, name: str
   setHidden(stop, !leads);
   setText(stop, p.busy === "remove" ? "Stopping…" : "Stop leading");
   stop.disabled = busy;
+}
+
+function createLeadFolder(): HTMLElement {
+  const label = el("label", "agent-pick-item lead-folder");
+  const box = el("input", "lead-folder-check");
+  box.type = "checkbox";
+  const text = el("span", "agent-pick-text");
+  text.append(el("span", "agent-pick-handle"), el("span", "agent-pick-words"));
+  label.append(box, text);
+  return label;
+}
+
+/** A folder in the list: ticked while the speaker is to lead it, Every agent or not, as leading one also lets it start and close agents there. */
+function updateLeadFolder(label: HTMLElement, f: LeadFolderItem, p: LeadPop, busy: boolean): void {
+  const box = label.querySelector<HTMLInputElement>(".lead-folder-check")!;
+  setData(box, "workspace", f.id);
+  box.checked = p.folders.has(f.id);
+  box.disabled = busy;
+  setText(label.querySelector(".agent-pick-handle")!, f.label);
+  setText(label.querySelector(".agent-pick-words")!, f.words);
+  label.title = `${f.label}: ${f.words}`;
 }
 
 function createLeadGroup(): HTMLElement {
